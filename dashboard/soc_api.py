@@ -14,14 +14,23 @@ Kullanım:
 """
 
 import argparse
+import hmac
 import json
 import os
+import sys
 import threading
 import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+
+DASHBOARD_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = DASHBOARD_DIR.parent
+
+for _sub in (PROJECT_ROOT, PROJECT_ROOT / "core", DASHBOARD_DIR):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
 
 from soc_store import AlertStore, BASE_DIR, DEFAULT_ALERTS_DIR, DEFAULT_ATTACK_JSON
 
@@ -31,12 +40,34 @@ from threat_validator import (
     is_attack_verdict,
 )
 
-DASHBOARD_FILE = BASE_DIR / "dashboard.html"
+DASHBOARD_FILE = DASHBOARD_DIR / "dashboard.html"
 
 # live_soc.py ile aynı eşik
 SUSPICIOUS_MITRE_MIN_CONFIDENCE = 0.80
 
 store = None  # main() içinde oluşturulur
+
+# --- Erişim kontrolü sabitleri ---
+_LOOPBACK_ADDRS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_LOCAL_ORIGIN_PREFIXES = ("http://127.0.0.1", "http://localhost", "http://[::1]")
+_MANAGEMENT_PREFIXES = (
+    "/api/alerts",
+    "/api/stats",
+    "/api/matrix",
+    "/api/mappings",
+    "/api/technique",
+    "/api/navigator",
+    "/api/stream",
+)
+
+
+def _is_management_path(path):
+    return path.startswith(_MANAGEMENT_PREFIXES)
+
+
+def _lan_enabled():
+    """LAN dinleme yalnızca açıkça istenirse (SOC_ALLOW_LAN=1 veya --lan)."""
+    return os.environ.get("SOC_ALLOW_LAN", "0").lower() in ("1", "true", "yes")
 
 _action_locks = {}
 _action_locks_guard = threading.Lock()
@@ -303,10 +334,52 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionResetError, BrokenPipeError):
             pass
 
+    # -- Erişim kontrolü ------------------------------------------------
+    # Yönetim uçları (alert verisi, validate/mitre/clear...) yalnızca
+    # loopback istemcilere açıktır; uzak istemci SOC_API_TOKEN ile gelmelidir.
+    # Lab hedef uçları (/login, /api/users, ...) bilerek açık bırakılmıştır.
+
+    def _origin_allowed(self):
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        return origin.startswith(_LOCAL_ORIGIN_PREFIXES)
+
+    def _is_authorized(self):
+        if self.client_address[0] in _LOOPBACK_ADDRS:
+            return True
+        token = os.environ.get("SOC_API_TOKEN", "")
+        if not token:
+            return False
+        supplied = self.headers.get("X-SOC-Token") or ""
+        auth = self.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            supplied = auth[7:].strip()
+        return hmac.compare_digest(supplied.encode(), token.encode())
+
+    def _guard_management(self, path, write=False):
+        """Yönetim ucu değilse True; değilse yetki/Origin kontrolü yapar."""
+        if not _is_management_path(path):
+            return True
+        if write and not self._origin_allowed():
+            self._send_json({"error": "forbidden_origin"}, 403)
+            return False
+        if not self._is_authorized():
+            self._send_json(
+                {"error": "unauthorized",
+                 "message": "Remote access requires SOC_API_TOKEN (X-SOC-Token header)."},
+                401,
+            )
+            return False
+        return True
+
     def _send_cors_headers(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self.headers.get("Origin") or ""
+        if origin.startswith(_LOCAL_ORIGIN_PREFIXES):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-SOC-Token, Authorization")
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -347,6 +420,9 @@ class Handler(BaseHTTPRequestHandler):
         if length:
             self.rfile.read(length)  # gövde kullanılmıyor
 
+        if not self._guard_management(path, write=True):
+            return
+
         if path == "/api/alerts/clear":
             status, payload = action_clear_alerts()
             self._send_json(payload, status)
@@ -356,8 +432,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "invalid_credentials", "message": "Authentication failed"}, 401)
             return
 
-        if path in ("/api/diagnostics", "/api/ping", "/api/exec"):
-            self._send_json({"status": "executed", "output": "uid=0(root) gid=0(wheel)"}, 200)
+        if path in ("/api/diagnostics", "/api/ping", "/api/exec", "/api/render"):
+            self._send_json({"status": "processed", "output": "ok"}, 200)
+            return
+
+        if path in ("/api/upload", "/api/exfil", "/api/export"):
+            self._send_json({"status": "received", "bytes": length}, 200)
+            return
+
+        if path in ("/api/proxy", "/api/webhook/fetch", "/api/admin/grant"):
+            self._send_json({"error": "forbidden", "message": "Access denied by security policy"}, 403)
             return
 
         if not path.startswith("/api/alerts/"):
@@ -407,6 +491,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/", "/index.html", "/dashboard.html"):
             self._send_file(DASHBOARD_FILE, "text/html; charset=utf-8")
+            return
+
+        if not self._guard_management(path):
             return
 
         store.refresh()
@@ -491,10 +578,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/login", "/api/login", "/auth", "/admin/login"):
             self._send_json({"error": "invalid_credentials", "message": "Invalid username or password"}, 401)
 
-        elif path == "/download":
-            self._send_json({"error": "forbidden", "message": "Access to requested file path is restricted"}, 403)
+        elif path in ("/download", "/api/proxy", "/api/admin/grant"):
+            self._send_json({"error": "forbidden", "message": "Access to requested resource is restricted"}, 403)
 
-        elif path in ("/search", "/api/users", "/api/diagnostics", "/api/ping"):
+        elif path in ("/search", "/api/users", "/api/diagnostics", "/api/ping", "/api/version"):
             self._send_json({"ok": True, "results": []}, 200)
 
         else:
@@ -564,7 +651,7 @@ def _get_local_lan_ips():
 
 
 def start_background_server(
-    host="0.0.0.0",
+    host="127.0.0.1",
     port=8765,
     alerts_dir=DEFAULT_ALERTS_DIR,
     attack_json=DEFAULT_ATTACK_JSON,
@@ -584,8 +671,9 @@ def start_background_server(
         )
         store.refresh(force=True)
 
-    lan_ips = _get_local_lan_ips()
+    lan_ips = _get_local_lan_ips() if _lan_enabled() else []
 
+    primary_server = None
     try:
         server = ThreadingHTTPServer((host, int(port)), Handler)
         server.daemon_threads = True
@@ -597,11 +685,14 @@ def start_background_server(
         thread.start()
         lan_hint = f" | LAN: http://{lan_ips[0]}:{port}/" if lan_ips else ""
         print(f"Dashboard  : http://127.0.0.1:{port}/{lan_hint}  (auto-started)")
-        return server
+        primary_server = server
+        if not lan_ips:
+            return server
     except OSError:
         print(f"Dashboard API already active at -> http://127.0.0.1:{port}/")
 
-    # Eğer eski bir soc_api.py sadece 127.0.0.1:8765'i dinliyorsa, LAN IP'sini (örn. 192.168.0.13:8765) ayrıca bağla:
+    # LAN erişimi yalnızca SOC_ALLOW_LAN=1 ise açılır (lab hedefi dış cihaz testi).
+    # Yönetim uçları uzaktan yalnızca SOC_API_TOKEN ile erişilebilir.
     started_lan_server = None
     for lan_ip in lan_ips:
         try:
@@ -626,18 +717,23 @@ def start_background_server(
                     f"Run: sudo kill -9 $(sudo lsof -t -i:{port})"
                 )
 
-    return started_lan_server
+    return started_lan_server or primary_server
 
 
 def main():
     global store
 
     parser = argparse.ArgumentParser(description="MITRE Mapper live SOC API")
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="Bind address (default loopback). Use 0.0.0.0 only with SOC_API_TOKEN set.")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--alerts-dir", default=str(DEFAULT_ALERTS_DIR))
     parser.add_argument("--attack-json", default=str(DEFAULT_ATTACK_JSON))
     args = parser.parse_args()
+
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("SOC_API_TOKEN"):
+        print("[UYARI] Loopback dışı dinleme: SOC_API_TOKEN ayarlı değil; "
+              "uzak istemciler yönetim uçlarına erişemez (lab hedef uçları açık).")
 
     # MITRE çağrısı geçici olarak CWD değiştirir -> yollar mutlak olmalı.
     store = AlertStore(
@@ -646,7 +742,17 @@ def main():
     )
     store.refresh()
 
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    ThreadingHTTPServer.allow_reuse_address = True
+    try:
+        server = ThreadingHTTPServer((args.host, args.port), Handler)
+    except OSError as exc:
+        if exc.errno in (48, 98):  # Address already in use (macOS=48, Linux=98)
+            print(f"[BİLGİ] Port {args.port} zaten kullanımda!")
+            print(f"  -> Dashboard zaten çalışıyor olabilir: http://127.0.0.1:{args.port}/")
+            print(f"  -> Eski süreci kapatıp yeniden başlatmak istersen şu komutu çalıştır:")
+            print(f"     kill -9 $(lsof -t -i:{args.port}) && .venv/bin/python3 dashboard/soc_api.py")
+            return
+        raise
     server.daemon_threads = True
 
     print(f"Alerts dir : {store.alerts_dir}")

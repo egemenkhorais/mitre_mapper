@@ -14,7 +14,7 @@ from scapy.layers.dns import DNS
 warnings.filterwarnings("ignore")
 
 FTP_REPLY_PATTERN = re.compile(rb"^(\d{3})[\s-]")
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 FEATURE_NAMES_PATH = BASE_DIR / "artifacts" / "feature_names.joblib"
 
 # IMPORTANT:

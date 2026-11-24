@@ -56,10 +56,15 @@ from scapy.utils import wrpcap
 # PROJECT PATHS
 # ==========================================================
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 
-if str(BASE_DIR) not in sys.path:
-    sys.path.insert(0, str(BASE_DIR))
+for _sub in (BASE_DIR, BASE_DIR / "core", BASE_DIR / "dashboard"):
+    if str(_sub) not in sys.path:
+        sys.path.insert(0, str(_sub))
+
+from mlops.train_and_log import ensure_macos_libomp
+
+ensure_macos_libomp()
 
 from netflowautomationtest import extract_features_from_pcap
 from layer2_runtime import Layer2PayloadClassifier
@@ -166,14 +171,14 @@ VALIDATOR_WARMUP_ENABLED = True
 # "auto"      -> verdict Malicious / Suspicious(>= eşik) ise MITRE otomatik
 # "on_demand" -> MITRE yalnızca dashboard'daki "MITRE Eşle" butonuyla
 # "off"       -> MITRE hiç çalışmaz
-MITRE_MODE = "auto"
+MITRE_MODE = "on_demand"
 MITRE_WARMUP_ENABLED = False
 MITRE_DEBUG = False
 
 # "auto"      -> doğrulanmış saldırıda Action Agent otomatik çalışır
 # "on_demand" -> Action Agent yalnızca dashboard'daki "Aksiyon Al" butonuyla
 # "off"       -> Action Agent hiç çalışmaz
-ACTION_MODE = "auto"
+ACTION_MODE = "on_demand"
 
 # True: Qwen Validator + MITRE + Action Agent arka plan kuyruğunda (worker thread)
 #       asenkron çalışır; paket yakalama döngüsü hiç bloklanmaz ve buffer'da paket kaybolmaz!
@@ -397,7 +402,7 @@ def create_alert_paths(
 
 SIMULATED_ATTACKER_IP = "185.220.101.46"
 SIMULATED_PORT_MIN = 44000
-SIMULATED_PORT_MAX = 46000
+SIMULATED_PORT_MAX = 49500
 
 SIMULATED_ATTACKER_RANGES = (
     (44000, 44300, "185.220.101.46"),  # Senaryo 1: SQL Injection
@@ -407,6 +412,19 @@ SIMULATED_ATTACKER_RANGES = (
     (45200, 45500, "103.145.13.88"),   # Senaryo 5: HTTP Credential Brute Force
     (45500, 45750, "194.26.29.114"),   # Senaryo 6: API Parameter Enumeration (IDOR)
     (45750, 46000, "162.142.125.10"),  # Senaryo 7: Multi-Port TCP Service Scan
+    (46000, 46300, "77.91.124.55"),    # Senaryo 8: SSRF & Cloud Metadata
+    (46300, 46600, "94.156.177.21"),   # Senaryo 9: SSTI / Deserialization RCE
+    (46600, 46900, "178.128.90.44"),   # Senaryo 10: Sensitive File / Directory Bruteforce
+    (46900, 47200, "45.142.212.100"),  # Senaryo 11: Log4Shell (JNDI) Exploit
+    (47200, 47500, "141.98.11.77"),    # Senaryo 12: HTTP Application-Layer DoS Flood
+    (47500, 47800, "91.132.147.205"),  # Senaryo 13: Data Exfiltration / Dump Upload
+    (47800, 48000, "198.98.57.12"),    # Senaryo 14: Privilege Escalation / JWT Bypass
+    # Saf NetFlow (L3/L4) Saldırı Senaryoları (scripts/netflow_attack_test.py)
+    (48000, 48300, "195.54.160.149"),  # Senaryo 15: UDP Volumetric Flood
+    (48300, 48600, "185.156.73.54"),   # Senaryo 16: TCP RST / SYN Connection Flood
+    (48600, 48900, "45.95.147.226"),   # Senaryo 17: Asymmetric Raw Binary Exfiltration
+    (48900, 49200, "89.248.165.184"),  # Senaryo 18: Zero-Payload Stealth Multi-Port Sweep
+    (49200, 49500, "109.206.240.15"),  # Senaryo 19: Periodic C2 Beaconing (UDP/TCP)
 )
 
 
@@ -466,7 +484,7 @@ def get_flow_key(packet):
         dst_ip = str(packet.ip.dst)
 
         if src_ip == "127.0.0.1" or dst_ip == "127.0.0.1" or src_ip == dst_ip:
-            if proto != 6:
+            if proto not in (6, 17):
                 return None
             if SIMULATED_PORT_MIN <= sport < SIMULATED_PORT_MAX:
                 src_ip = _simulated_attacker_ip_for_port(sport)
@@ -638,19 +656,20 @@ def _raw_bytes_to_ether(raw_bytes):
         and (raw_b[4] >> 4) == 4
     ):
         ip_pkt = IP(raw_b[4:])
-        if ip_pkt.haslayer(TCP) and (ip_pkt.src == "127.0.0.1" or ip_pkt.dst == "127.0.0.1" or ip_pkt.src == ip_pkt.dst):
-            sport = int(ip_pkt[TCP].sport)
-            dport = int(ip_pkt[TCP].dport)
+        l4_layer = TCP if ip_pkt.haslayer(TCP) else (UDP if ip_pkt.haslayer(UDP) else None)
+        if l4_layer is not None and (ip_pkt.src == "127.0.0.1" or ip_pkt.dst == "127.0.0.1" or ip_pkt.src == ip_pkt.dst):
+            sport = int(ip_pkt[l4_layer].sport)
+            dport = int(ip_pkt[l4_layer].dport)
             if SIMULATED_PORT_MIN <= sport < SIMULATED_PORT_MAX:
                 ip_pkt.src = _simulated_attacker_ip_for_port(sport)
                 ip_pkt.dst = LOCAL_SERVER_IP
                 del ip_pkt.chksum
-                del ip_pkt[TCP].chksum
+                del ip_pkt[l4_layer].chksum
             elif SIMULATED_PORT_MIN <= dport < SIMULATED_PORT_MAX:
                 ip_pkt.src = LOCAL_SERVER_IP
                 ip_pkt.dst = _simulated_attacker_ip_for_port(dport)
                 del ip_pkt.chksum
-                del ip_pkt[TCP].chksum
+                del ip_pkt[l4_layer].chksum
         return (
             Ether(src="00:00:00:00:00:01", dst="00:00:00:00:00:02", type=0x0800)
             / ip_pkt
@@ -1186,11 +1205,26 @@ def update_source_activity(flow_info, record=True):
         else (None, 0)
     )
 
+    # Port taraması izi: TEK BİR hedef IP üzerinde kaç farklı hedef porta gidildi?
+    # (Farklı dış servis IP'lerinin farklı portlarına yapılan normal istemci
+    # bağlantılarını port taraması sanmamak için hedef IP başına hesaplanır.)
+    ports_per_target = defaultdict(set)
+    for e in events:
+        ports_per_target[e[1]].add(e[2])
+    top_port_scan_target = None
+    max_unique_ports_per_target = 0
+    for target_ip, target_ports in ports_per_target.items():
+        if len(target_ports) > max_unique_ports_per_target:
+            max_unique_ports_per_target = len(target_ports)
+            top_port_scan_target = target_ip
+
     return {
         "window_seconds": SOURCE_WINDOW_SECONDS,
         "flow_count": len(events),
         "unique_dst_ips": len({e[1] for e in events}),
         "unique_dst_ports": len({e[2] for e in events}),
+        "max_unique_ports_per_target": max_unique_ports_per_target,
+        "top_port_scan_target": top_port_scan_target,
         "max_flows_to_single_target": top_target_flows,
         "top_target": (
             f"{top_target[0]}:{top_target[1]}" if top_target else None
@@ -1306,6 +1340,94 @@ def update_source_http_activity(
                     "distinct_query_count": len(distinct_queries),
                     "observed_queries": distinct_queries[-8:],
                     "recent_requests": recent_list[-8:],
+                },
+            }
+        )
+
+    # 3) Hassas Dizin / Yedek Dosya Taraması (/.env, /.git/config, /backup.sql, 404/403 fırtınası)
+    sensitive_tokens = (
+        "/.env", "/.git", "/backup", "/phpinfo", "/actuator", "/wp-admin",
+        "/wp-login", "/config.yml", "/server-status", "/.ds_store", "/.htpasswd",
+    )
+    sensitive_probes = [
+        item for item in history
+        if any(tok in item[2].lower() for tok in sensitive_tokens)
+        or ("404" in item[6])
+    ]
+    distinct_probe_paths = list(dict.fromkeys(item[2] for item in sensitive_probes))
+    already_dir = any(
+        isinstance(b, dict) and b.get("behavior") == "sensitive_directory_bruteforce"
+        for b in (behavioral_findings or [])
+    )
+    if len(distinct_probe_paths) >= 3 and not already_dir and isinstance(behavioral_findings, list):
+        behavioral_findings.append(
+            {
+                "behavior": "sensitive_directory_bruteforce",
+                "score": 38,
+                "confidence": 0.93,
+                "mitre": "T1595.003",
+                "evidence": {
+                    "probed_paths_count": len(distinct_probe_paths),
+                    "probed_paths": distinct_probe_paths[-10:],
+                    "recent_requests": [item[4] for item in sensitive_probes[-8:]],
+                },
+            }
+        )
+
+    # 4) Uygulama Katmanı HTTP Flood / DoS (kısa pencerede aynı endpoint'e yoğun istek)
+    same_path_hits = [item for item in history if item[2] == norm_path]
+    already_flood = any(
+        isinstance(b, dict) and b.get("behavior") == "http_application_flood"
+        for b in (behavioral_findings or [])
+    )
+    if (
+        len(same_path_hits) >= 12
+        and not is_auth_endpoint
+        and len(distinct_queries) < 5
+        and not already_flood
+        and isinstance(behavioral_findings, list)
+    ):
+        behavioral_findings.append(
+            {
+                "behavior": "http_application_flood",
+                "score": 40,
+                "confidence": 0.91,
+                "mitre": "T1499",
+                "evidence": {
+                    "endpoint": norm_path,
+                    "burst_request_count": len(same_path_hits),
+                    "window_seconds": SOURCE_WINDOW_SECONDS,
+                },
+            }
+        )
+
+    # 5) Veri Sızıntısı / Büyük Hacimli Yetkisiz Dışa Aktarım (POST/PUT /exfil, /upload, /export)
+    is_exfil_endpoint = any(
+        tok in norm_path.lower()
+        for tok in ("/exfil", "/upload", "/export", "/dump")
+    )
+    already_exfil = any(
+        isinstance(b, dict) and b.get("behavior") == "suspicious_data_exfiltration"
+        for b in (behavioral_findings or [])
+    )
+    if (
+        method in ("POST", "PUT")
+        and (is_exfil_endpoint or len(str(http_evidence.get("body_preview") or "")) >= 300)
+        and ("dump" in body_str.lower() or "exfil" in body_str.lower() or is_exfil_endpoint)
+        and not already_exfil
+        and isinstance(behavioral_findings, list)
+    ):
+        behavioral_findings.append(
+            {
+                "behavior": "suspicious_data_exfiltration",
+                "score": 42,
+                "confidence": 0.94,
+                "mitre": "T1041",
+                "evidence": {
+                    "endpoint": norm_path,
+                    "method": method,
+                    "body_preview": body_str[:120],
+                    "request_count": len(history),
                 },
             }
         )
@@ -2769,10 +2891,15 @@ def process_prediction_row(
     if behavioral_findings is None:
         behavioral_findings = []
 
-    # Çoklu port taraması (Port Scan - T1046): aynı kaynak kısa sürede >= 5 farklı hedef porta bağlanmaya çalıştıysa
-    unique_ports_count = int(activity.get("unique_dst_ports") or 0)
-    if unique_ports_count >= 5:
-        scanned_ports = sorted({e[2] for e in source_activity.get(src_ip, [])})
+    # Çoklu port taraması (Port Scan - T1046): aynı kaynak kısa sürede TEK BİR hedef IP
+    # üzerinde >= 5 farklı hedef porta bağlanmaya çalıştıysa (farklı dış servis IP'lerine
+    # yapılan normal istemci bağlantılarını false-positive olarak işaretlemez).
+    max_ports_single_host = int(activity.get("max_unique_ports_per_target") or 0)
+    top_scan_target = activity.get("top_port_scan_target")
+    if max_ports_single_host >= 5 and top_scan_target:
+        scanned_ports = sorted(
+            {e[2] for e in source_activity.get(src_ip, []) if e[1] == top_scan_target}
+        )
         behavioral_findings.append(
             {
                 "behavior": "multi_port_service_scan",
@@ -2780,7 +2907,8 @@ def process_prediction_row(
                 "confidence": 0.93,
                 "mitre": "T1046",
                 "evidence": {
-                    "unique_dst_ports": unique_ports_count,
+                    "target_ip": top_scan_target,
+                    "unique_dst_ports": max_ports_single_host,
                     "scanned_ports": scanned_ports[:20],
                     "flow_count": activity.get("flow_count", 0),
                 },
@@ -2792,6 +2920,34 @@ def process_prediction_row(
         if last_ps_burst is not None and (now_mono_ps - last_ps_burst[0]) < HTTP_BURST_CONSOLIDATION_SECONDS:
             return
         _recent_http_endpoint_alerts[port_scan_burst_key] = (now_mono_ps, "port_scan")
+
+    # HTTP dışı tek hedefe yoğun/periyodik bağlantı patlaması (Connection Flood / C2 Beacon)
+    max_single_target = int(activity.get("max_flows_to_single_target") or 0)
+    if (
+        max_single_target >= 15
+        and dst_port not in (80, 443)
+        and dst_port not in HTTP_EXTRA_PORTS
+        and src_port not in HTTP_EXTRA_PORTS
+    ):
+        behavioral_findings.append(
+            {
+                "behavior": "non_http_connection_burst",
+                "score": 32,
+                "confidence": 0.88,
+                "evidence": {
+                    "top_target": activity.get("top_target"),
+                    "flows_to_target": max_single_target,
+                    "window_seconds": activity.get("window_seconds"),
+                    "protocol": protocol,
+                },
+            }
+        )
+        conn_burst_key = (src_ip, dst_port, "__non_http_conn_burst__", True)
+        last_cb = _recent_http_endpoint_alerts.get(conn_burst_key)
+        now_mono_cb = time.monotonic()
+        if last_cb is not None and (now_mono_cb - last_cb[0]) < HTTP_BURST_CONSOLIDATION_SECONDS:
+            return
+        _recent_http_endpoint_alerts[conn_burst_key] = (now_mono_cb, "conn_burst")
 
     layer1_decision = decide(label, confidence)
 
@@ -2900,7 +3056,13 @@ def process_prediction_row(
         norm_p = re.sub(r"^https?://[^/]+", "", raw_paths[0]) if raw_paths else "/"
         has_enum = any(
             isinstance(b, dict)
-            and b.get("behavior") in ("http_parameter_enumeration", "http_credential_brute_force")
+            and b.get("behavior") in (
+                "http_parameter_enumeration",
+                "http_credential_brute_force",
+                "sensitive_directory_bruteforce",
+                "http_application_flood",
+                "suspicious_data_exfiltration",
+            )
             for b in (behavioral_findings or [])
         )
         is_auth_ep = any(
@@ -2915,7 +3077,12 @@ def process_prediction_row(
                     pass
             return
 
-        burst_key = (src_ip, dst_port, norm_p, bool(has_enum))
+        has_dir_probe = any(
+            isinstance(b, dict) and b.get("behavior") == "sensitive_directory_bruteforce"
+            for b in (behavioral_findings or [])
+        )
+        burst_path_key = "__sensitive_dir_probe__" if has_dir_probe else norm_p
+        burst_key = (src_ip, dst_port, burst_path_key, bool(has_enum))
         last_burst = _recent_http_endpoint_alerts.get(burst_key)
         now_mono = time.monotonic()
         if last_burst is not None and (now_mono - last_burst[0]) < HTTP_BURST_CONSOLIDATION_SECONDS:
@@ -2926,6 +3093,45 @@ def process_prediction_row(
                     pass
             return
         _recent_http_endpoint_alerts[burst_key] = (now_mono, str(metadata_file or ""))
+
+    # Akış telemetrisi (süre / hacim / hız / TCP bayrakları) erken hesaplanır;
+    # HTTP payload taşımayan L3/L4 flood, SYN/RST anomalisi veya asimetrik sızıntı
+    # Layer 1 tarafından Benign etiketlense bile sessizce düşürülmesin.
+    flow_telemetry = None
+    try:
+        flow_telemetry = compute_flow_telemetry(
+            packets,
+            flow_key,
+        )
+    except Exception as exc:
+        print(
+            "FLOW TELEMETRY FAILED ->",
+            repr(exc),
+        )
+
+    telemetry_reason = telemetry_anomaly_reason(flow_telemetry)
+    if telemetry_reason:
+        telem_mitre = {
+            "asymmetric_upload": "T1041",
+            "high_packet_rate": "T1498",
+            "syn_without_handshake": "T1498",
+            "reset_heavy": "T1046",
+        }.get(telemetry_reason)
+        behavioral_findings.append(
+            {
+                "behavior": f"netflow_{telemetry_reason}",
+                "score": 35,
+                "confidence": 0.90,
+                **({"mitre": telem_mitre} if telem_mitre else {}),
+                "evidence": {
+                    "anomaly": telemetry_reason,
+                    "total_packets": flow_telemetry.get("total_packets"),
+                    "packets_per_second": flow_telemetry.get("packets_per_second"),
+                    "total_fwd_bytes": flow_telemetry.get("total_fwd_bytes"),
+                    "total_bwd_bytes": flow_telemetry.get("total_bwd_bytes"),
+                },
+            }
+        )
 
     xgb_result = {
         "label": label,
@@ -3037,31 +3243,12 @@ def process_prediction_row(
             f"bytes={Path(pcap_file).stat().st_size}",
         )
 
-    # Akış telemetrisi (süre / hacim / hız / TCP bayrakları).
-    # Layer 1 etiketi içermez; yalnızca fiziksel metrikler.
-    flow_telemetry = None
-
-    try:
-        flow_telemetry = compute_flow_telemetry(
-            packets,
-            flow_key,
-        )
-    except Exception as exc:
-        print(
-            "FLOW TELEMETRY FAILED ->",
-            repr(exc),
-        )
-
     llm_flow_info = dict(flow_info)
 
-    if (
-        llm_flow_info["src_ip"] in ("172.20.10.1", "127.0.0.1")
-        or (
-            is_http_candidate_flow
-            and (has_layer2_attack_evidence(layer2_result) or behavioral_findings)
-        )
-    ):
-        llm_flow_info["src_ip"] = "185.220.101.46"  # Saldırgan Tor IP'si
+    # Sadece gerçek loopback/gateway adresi geldiyse simüle saldırgan IP'ye eşle;
+    # SIMULATED_ATTACKER_RANGES üzerinden zaten atanmış benzersiz IP'leri koru.
+    if llm_flow_info["src_ip"] in ("172.20.10.1", "127.0.0.1"):
+        llm_flow_info["src_ip"] = "185.220.101.46"
 
 
     # 3. Validation Context'i oluştur

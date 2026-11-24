@@ -1,6 +1,7 @@
 outputs/
 alerts/
 cache/
+mlruns/
 .idea/
 .env
 *.csv
@@ -9,3 +10,4 @@ cache/
 .venv/
 __pycache__/
 .DS_Store
+logs/

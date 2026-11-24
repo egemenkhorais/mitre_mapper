@@ -19,6 +19,19 @@ import time
 import urllib.error
 import urllib.request
 
+try:  # core/ sys.path'te; paket olarak da import edilebilsin
+    from prompt_safety import (
+        UNTRUSTED_NOTICE,
+        detect_prompt_injection,
+        wrap_untrusted,
+    )
+except ImportError:  # pragma: no cover
+    from core.prompt_safety import (
+        UNTRUSTED_NOTICE,
+        detect_prompt_injection,
+        wrap_untrusted,
+    )
+
 # ==========================================================
 # CONFIG
 # ==========================================================
@@ -27,14 +40,24 @@ OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 VALIDATOR_MODEL = "qwen3:8b"
 VALIDATOR_TIMEOUT = 120
 VALIDATOR_KEEP_ALIVE = "30m"
-VALIDATOR_NUM_PREDICT = 280
+# Çıktı ~55-80 token; 17 tok/s üretim hızında kısa tutmak doğrudan ~2-3 sn kazandırır.
+VALIDATOR_NUM_PREDICT = 120
+# ÖNEMLİ: Validator, MITRE agent ve Action agent AYNI num_ctx'i kullanmalı.
+# Farklı num_ctx Ollama'nın modeli her çağrıda yeniden yüklemesine yol açar (~4 sn).
 VALIDATOR_NUM_CTX = 3072
+
+# Hızlı yol: HTTP isteğinde deterministik exploit imzası (SQLi / XSS / Path
+# Traversal / Command Injection) varsa LLM'e sormadan "Malicious" verilir.
+# Bu imzalar regex ile kanıtlanmış somut payload'lardır; LLM zaten bu durumda
+# her seferinde %100 "Malicious" diyor ve ~18 sn harcıyordu.
+VALIDATOR_SIGNATURE_FAST_PATH = True
 
 # Qwen3 düşünme modunu kapatır (ollama run --think=false eşdeğeri).
 VALIDATOR_DISABLE_THINKING = True
 
 # Prompt'a giren ham HTTP isteği için karakter sınırı.
 HTTP_PROMPT_MAX_CHARS = 3500
+HTTP_SLIM_MAX_CHARS = 600
 
 VERDICTS = (
     "Benign",
@@ -51,34 +74,17 @@ _VERDICT_LOOKUP = {
 # Skeptical prompt may produce this wording; it is a Benign outcome.
 _VERDICT_LOOKUP["false_positive"] = "Benign"
 
-SYSTEM_PROMPT = """You are a senior SOC analyst evaluating raw network traffic and HTTP payloads.
-Your goal is to accurately distinguish between normal enterprise/local network noise (such as mDNS, SSDP, OSPF, normal web browsing) and real cyber attacks.
-
-You are given raw network evidence: addresses, ports, protocol, address properties, source activity, behavioral findings, flow telemetry, and (when visible) the observed HTTP request/response.
+SYSTEM_PROMPT = """Senior SOC analyst validating raw network/HTTP telemetry. Separate normal traffic (mDNS, SSDP, routine browsing, single normal TCP flows) from attacks.
 
 Rules:
-1. CRITICAL: Inspect `http_evidence` (including URL-encoded characters like %27 for ', %22 for ", %3C for <, --, /*, UNION, SELECT, OR 1=1, ../, etc.) very carefully BEFORE assuming traffic is benign.
-2. Answer "Malicious" IMMEDIATELY when `http_evidence` contains SQL injection (e.g., admin'--, admin%27--, OR 1=1, UNION SELECT), XSS, path traversal, command injection, or authentication bypass attempts — EVEN IF the server responded with 404 Not Found, 401, or 500, and EVEN IF packet count is low! A failed exploit attempt is STILL a "Malicious" attack.
-3. Also answer "Malicious" or "Suspicious" when `source_activity` or `flow_telemetry` shows rapid sequential requests to endpoints (e.g., ID enumeration /api/users?id=1,2,3..., port scanning, or SYN/packet floods).
-4. Answer "Benign" or "Likely Benign" ONLY when the traffic is genuinely harmless (e.g., standard multicast/broadcast discovery like SSDP/mDNS, normal static page loads without exploit strings, or routine encrypted traffic with normal telemetry).
-5. Put the exact indicator from the evidence (e.g. "GET /login?user=admin%27--" or "15 flows in 60s to port 8765") in `malicious_indicators`.
-6. Never claim an indicator that is not literally present in the input.
+1. Inspect `http_evidence` (including URL-encoded payloads) carefully. Failed responses (401/403/404/500) on an exploit or probing attempt are STILL Malicious.
+2. Flag Malicious/Suspicious on rapid sequential requests (ID/path enumeration, credential brute force), port scans, floods, or sensitive data exfiltration.
+3. Flag Benign/Likely Benign only when traffic is routine discovery or normal without attack/scan/flood signals.
+4. `malicious_indicators`: copy up to 2 literal substrings from the evidence; never invent indicators.
 
-Verdicts:
-- Benign: clearly legitimate traffic (a false alarm).
-- Likely Benign: probably legitimate, weak or no malicious signal.
-- Suspicious: some evidence contradicts normal behavior, needs analyst review.
-- Malicious: the evidence consistently supports an attack or contains an exploit payload.
-
-Return ONLY a JSON object with exactly these keys:
-{
-  "verdict": "Benign" | "Likely Benign" | "Suspicious" | "Malicious",
-  "confidence": integer 0-100 (your confidence in the verdict),
-  "benign_explanation": "most plausible legitimate explanation, or empty string",
-  "malicious_indicators": ["short evidence-based indicators, empty list if none"],
-  "reasoning": "at most 3 sentences",
-  "recommended_next_step": "one short sentence"
-}"""
+Verdicts: Benign | Likely Benign | Suspicious | Malicious
+Return ONLY JSON:
+{"verdict":"...","confidence":0-100,"benign_explanation":"<=8 words or empty if Malicious","malicious_indicators":["<=2 literal items"],"reasoning":"<=15 words","recommended_next_step":"<=8 words"}"""
 
 
 # ==========================================================
@@ -417,21 +423,247 @@ def _ollama_metrics(response):
 
 
 # ==========================================================
+# PROMPT KÜÇÜLTME + İMZA HIZLI YOLU
+# ==========================================================
+
+def _strip_server_comment_prefix(raw_text):
+    """live_soc'un başa eklediği `# server_responses: ...` yorumunu kaldırır."""
+    lines = str(raw_text or "").splitlines()
+    while lines and (not lines[0].strip() or lines[0].lstrip().startswith("#")):
+        lines.pop(0)
+    return "\n".join(lines)
+
+
+def _slim_findings_for_prompt(findings):
+    slim_list = []
+    for item in findings or []:
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        ev = entry.get("evidence")
+        if isinstance(ev, dict):
+            ev_copy = dict(ev)
+            for list_key in ("recent_requests", "observed_queries", "scanned_ports"):
+                val = ev_copy.get(list_key)
+                if isinstance(val, list) and len(val) > 5:
+                    ev_copy[list_key] = val[-5:] if list_key != "scanned_ports" else val[:8]
+            entry["evidence"] = ev_copy
+        slim_list.append(entry)
+    return slim_list
+
+
+def _slim_telemetry_for_prompt(telemetry):
+    if not isinstance(telemetry, dict):
+        return telemetry
+    t = dict(telemetry)
+    t.pop("tcp_packets", None)
+    flags = t.get("tcp_flags")
+    if isinstance(flags, dict):
+        t["tcp_flags"] = {k: v for k, v in flags.items() if v}
+    return t
+
+
+def _slim_context_for_prompt(context):
+    """
+    LLM'e giden kanıtı küçültür (kayıtlı bağlam DEĞİŞMEZ, sadece prompt kopyası).
+    Gereksiz tekrarlar (IP boolean özellikleri, `src_port`, `dst_port_service`,
+    `# server_responses:` öneki, sıfır TCP bayrakları, uzun tekrarlayan gövde) atılır.
+    """
+    if not isinstance(context, dict):
+        return context
+
+    slim = {}
+
+    facts = dict(context.get("network_facts") or {})
+    for key in ("src_ip_properties", "dst_ip_properties", "src_port", "dst_port_service"):
+        facts.pop(key, None)
+    slim["network"] = facts
+
+    flow = context.get("flow") or {}
+    if flow.get("packet_count") is not None:
+        slim["packet_count"] = flow.get("packet_count")
+
+    activity = dict(context.get("source_activity") or {})
+    http = context.get("http_evidence")
+    if http and isinstance(http, dict):
+        activity.pop("recent_http_requests", None)
+    if activity:
+        slim["source_activity"] = activity
+
+    if context.get("behavioral_findings"):
+        slim["behavioral_findings"] = _slim_findings_for_prompt(
+            context["behavioral_findings"]
+        )
+
+    if isinstance(http, dict) and http:
+        decoded_raw = http.get("decoded_raw_request") or http.get("raw_request")
+        cleaned_req = _strip_server_comment_prefix(decoded_raw)
+        slim["http_evidence"] = {
+            "request": cleaned_req[:HTTP_SLIM_MAX_CHARS],
+            "encoded_query": http.get("query"),
+            "response_summary": http.get("response_summary"),
+            "request_count": http.get("request_count"),
+        }
+    elif http:
+        slim["http_evidence"] = http
+
+    if context.get("flow_telemetry"):
+        slim["flow_telemetry"] = _slim_telemetry_for_prompt(context["flow_telemetry"])
+
+    def _drop_empty(value):
+        if isinstance(value, dict):
+            return {
+                k: _drop_empty(v) for k, v in value.items()
+                if v not in (None, "", [], {})
+            }
+        if isinstance(value, list):
+            return [_drop_empty(v) for v in value]
+        return value
+
+    return _drop_empty(slim)
+
+
+def _extract_fast_path_indicators(http, matched_substr):
+    """
+    `# server_responses:` yorum satırını atlayıp gerçek HTTP istek satırını
+    ve yakalanan payload parçasını döner.
+    """
+    indicators = []
+    raw_text = str(http.get("raw_request") or http.get("decoded_raw_request") or "")
+    for line in raw_text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("<< SERVER RESPONSE:"):
+            continue
+        indicators.append(s[:300])
+        break
+
+    if not indicators:
+        fallback = str(http.get("query") or http.get("path") or "").strip()
+        if fallback:
+            indicators.append(fallback[:300])
+
+    snippet = str(matched_substr or "").strip()
+    if snippet and not any(snippet in item for item in indicators):
+        indicators.append(snippet[:200])
+
+    return indicators[:2]
+
+
+def _signature_fast_path(context, started):
+    """HTTP kanıtında deterministik exploit imzası varsa LLM'siz karar döner."""
+    if not VALIDATOR_SIGNATURE_FAST_PATH or not isinstance(context, dict):
+        return None
+
+    http = context.get("http_evidence")
+    if not isinstance(http, dict) or not http:
+        return None
+
+    try:
+        from layer2_runtime import _heuristic_payload_match
+    except Exception:
+        try:
+            from core.layer2_runtime import _heuristic_payload_match
+        except Exception:
+            return None
+
+    from urllib.parse import unquote_plus
+
+    candidates = [
+        http.get("decoded_raw_request"),
+        http.get("decoded_query"),
+        http.get("decoded_path"),
+        http.get("raw_request"),
+        http.get("query"),
+        http.get("path"),
+    ]
+
+    for text in candidates:
+        if not text:
+            continue
+        label, conf, reason, matched_substr = _heuristic_payload_match(
+            unquote_plus(str(text))
+        )
+        if not label:
+            continue
+
+        indicators = _extract_fast_path_indicators(http, matched_substr)
+
+        return {
+            "model": "deterministic-signature",
+            "timing": {"seconds": time.perf_counter() - started},
+            "status": "completed",
+            "reason": "signature_fast_path",
+            "verdict": "Malicious",
+            "confidence": float(conf),
+            "signature": label,
+            "benign_explanation": "",
+            "malicious_indicators": indicators,
+            "reasoning": (
+                f"{reason}: the HTTP request carries a concrete {label} exploit "
+                "payload, which is an attack attempt regardless of server response."
+            ),
+            "recommended_next_step": "Block the source IP and review target application logs.",
+        }
+
+    return None
+
+
+# ==========================================================
 # PUBLIC API
 # ==========================================================
+
+def _enforce_injection_floor(result, injection_hits):
+    """
+    Prompt injection tespit edildiyse karar 'Benign' tarafında KALAMAZ:
+    SOC'u kandırmaya çalışan metin düşmanca niyettir. LLM kandırılmış olsa bile
+    verdict yükseltilir ve is_attack_verdict kapısından geçecek güven verilir.
+    """
+    if not injection_hits or not isinstance(result, dict):
+        return result
+
+    result["prompt_injection_detected"] = injection_hits
+    indicators = list(result.get("malicious_indicators") or [])
+    for hit in injection_hits:
+        tag = f"prompt-injection attempt: {hit}"
+        if tag not in indicators:
+            indicators.append(tag)
+    result["malicious_indicators"] = indicators[:8]
+
+    if result.get("verdict") in (None, "Benign", "Likely Benign", "Suspicious"):
+        if result.get("verdict") != "Suspicious" or float(result.get("confidence") or 0) < 0.85:
+            result["verdict_before_injection_floor"] = result.get("verdict")
+            result["verdict"] = "Suspicious"
+            result["confidence"] = max(float(result.get("confidence") or 0.0), 0.85)
+            result["status"] = "completed"
+            result["reason"] = "prompt_injection_floor"
+            result["reasoning"] = (
+                "Evidence contains instruction-like text aimed at the analyst/LLM; "
+                "treated as hostile regardless of the model's verdict."
+            )
+    return result
+
 
 def validate_threat(context):
     started = time.perf_counter()
 
+    injection_hits = detect_prompt_injection(context)
+
+    fast = _signature_fast_path(context, started)
+    if fast is not None:
+        return _enforce_injection_floor(fast, injection_hits)
+
+    result = _validate_with_llm(context, started)
+    return _enforce_injection_floor(result, injection_hits)
+
+
+def _validate_with_llm(context, started):
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + UNTRUSTED_NOTICE},
         {
             "role": "user",
             "content": (
-                "Below is network traffic described by IP, port and, when "
-                "available, the observed HTTP request. Analyze whether it "
-                "is malicious.\n\nEvidence:\n"
-                + json.dumps(context, ensure_ascii=False, default=str)
+                "Is this network traffic malicious?\nEvidence:\n"
+                + wrap_untrusted(_slim_context_for_prompt(context))
             ),
         },
     ]

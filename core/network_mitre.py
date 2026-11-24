@@ -20,7 +20,7 @@ import json
 import re
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ATTACK_JSON = BASE_DIR / "cache" / "attack_enterprise.json"
 
 FLOW_COMPONENT_PATTERN = re.compile(

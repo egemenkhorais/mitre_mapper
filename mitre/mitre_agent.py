@@ -138,7 +138,9 @@ def analyze_mitre(attack_label, confidence, behavioral_findings, host_state=None
             "think": False,
             "format": "json",
             "keep_alive": "30m",
-            "options": {"temperature": 0, "num_predict": 200, "num_ctx": 2048},
+            # num_ctx Validator/Action ile AYNI olmalı (3072); farklı olursa Ollama
+            # modeli her geçişte yeniden yükler (ölçülen load_duration ≈ 3.9 sn).
+            "options": {"temperature": 0, "num_predict": 160, "num_ctx": 3072},
         },
         timeout=120,
     )

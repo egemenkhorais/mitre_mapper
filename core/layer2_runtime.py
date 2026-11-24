@@ -16,9 +16,10 @@ import numpy as np
 
 LOGGER = logging.getLogger("layer2")
 
+BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL_PATH = os.getenv(
     "LAYER2_MODEL_PATH",
-    "models/layer2_payload_classifier.joblib",
+    str(BASE_DIR / "models" / "payload_attack_classifier_v2.joblib"),
 )
 DEFAULT_THRESHOLD = float(os.getenv("LAYER2_THRESHOLD", "0.80"))
 DEFAULT_MAX_PAYLOAD_LENGTH = int(
@@ -70,30 +71,71 @@ _TRAVERSAL_REGEX = re.compile(
 )
 
 _CMD_INJECTION_REGEX = re.compile(
-    r"(;|\|\||&&|\|)\s*(cat|ls|whoami|id|uname|curl|wget|nc|bash|sh|powershell)\b|\$\([^)]+\)",
+    r"(;|\|\||&&|\|)\s*(cat|ls|whoami|id|uname|curl|wget|nc|bash|sh|powershell)\b(?!\s*=)|\$\([^)]+\)",
     re.IGNORECASE,
 )
+
+_SSRF_REGEX = re.compile(
+    r"(169\.254\.169\.254|metadata\.google\.internal|metadata\.azure|"
+    r"\b(?:file|gopher|dict)://|(?:url|uri|target|webhook|next|redirect)\s*=\s*https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+))",
+    re.IGNORECASE,
+)
+
+_SSTI_REGEX = re.compile(
+    r"(\{\{[^}]*(?:__class__|__mro__|__globals__|__subclasses__|__init__|7\s*\*\s*7|lipsum|cycler)[^}]*\}\}"
+    r"|\$\{T\(java\.lang\.Runtime\)"
+    r"|Runtime\.getRuntime\s*\()",
+    re.IGNORECASE,
+)
+
+_JNDI_REGEX = re.compile(
+    r"\$\{jndi\s*:\s*(?:ldap|ldaps|rmi|dns|iiop|corba)://",
+    re.IGNORECASE,
+)
+
+_PRIV_ESC_REGEX = re.compile(
+    r"(\brole\s*=\s*(?:superadmin|root|admin)\b.*\bis_admin\s*=\s*true\b"
+    r"|\bis_admin\s*=\s*true\b.*\brole\s*=\s*(?:superadmin|root|admin)\b"
+    r"|eyJhbGciOiJub25lIg)",
+    re.IGNORECASE,
+)
+
+# Özgüllük sırası: komut enjeksiyonu / JNDI / SSTI / SQLi / XSS imzaları
+# içlerinde "/etc/shadow" gibi yollar geçse bile path_traversal'dan önce denenir.
+_HEURISTIC_SIGNATURES: tuple[tuple[re.Pattern[str], str, float, str], ...] = (
+    (_JNDI_REGEX, "jndi_exploit", 0.97, "Matched Log4Shell / JNDI Injection payload signature"),
+    (_SSTI_REGEX, "ssti_rce", 0.95, "Matched Server-Side Template Injection (SSTI) signature"),
+    (_SQLI_REGEX, "sql_injection", 0.96, "Matched SQL Injection payload signature"),
+    (_XSS_REGEX, "xss", 0.95, "Matched Cross-Site Scripting (XSS) signature"),
+    (_CMD_INJECTION_REGEX, "command_injection", 0.94, "Matched Command Injection signature"),
+    (_SSRF_REGEX, "ssrf", 0.95, "Matched Server-Side Request Forgery (SSRF) signature"),
+    (_TRAVERSAL_REGEX, "path_traversal", 0.95, "Matched Path Traversal signature"),
+    (_PRIV_ESC_REGEX, "privilege_escalation", 0.93, "Matched Privilege Escalation / Auth Bypass signature"),
+)
+
+
+def _heuristic_payload_match(
+    text: str,
+) -> tuple[str | None, float, str | None, str | None]:
+    """Eşleşen imza varsa (label, conf, reason, matched_substring) döner."""
+    if not text:
+        return None, 0.0, None, None
+
+    for pattern, label, conf, reason in _HEURISTIC_SIGNATURES:
+        match = pattern.search(text)
+        if match:
+            return label, conf, reason, match.group(0)
+
+    return None, 0.0, None, None
 
 
 def _heuristic_payload_check(text: str) -> tuple[str | None, float, str | None]:
     """
     ML modeli TF-IDF vektörleştiricisi olmadan kaydedildiyse veya düşük güven
-    verdiyse, bariz SQLi / XSS / Path Traversal / Command Injection imzalarını
-    kaçırmamak için deterministik güvenlik ağı.
+    verdiyse, bariz exploit imzalarını kaçırmamak için deterministik güvenlik ağı.
     """
-    if not text:
-        return None, 0.0, None
-
-    if _SQLI_REGEX.search(text):
-        return "sql_injection", 0.96, "Matched SQL Injection payload signature"
-    if _XSS_REGEX.search(text):
-        return "xss", 0.95, "Matched Cross-Site Scripting (XSS) signature"
-    if _TRAVERSAL_REGEX.search(text):
-        return "path_traversal", 0.95, "Matched Path Traversal signature"
-    if _CMD_INJECTION_REGEX.search(text):
-        return "command_injection", 0.94, "Matched Command Injection signature"
-
-    return None, 0.0, None
+    label, conf, reason, _ = _heuristic_payload_match(text)
+    return label, conf, reason
 
 
 class Layer2PayloadClassifier:
@@ -146,6 +188,11 @@ class Layer2PayloadClassifier:
 
         if not hasattr(self.model, "predict"):
             raise TypeError("Model artifact does not provide predict()")
+
+        # Tekil HTTP akışlarında joblib.Parallel thread havuzu开销'ını (overhead)
+        # önlemek için n_jobs=1 kullanılır (~64ms -> <5ms hızlanma sağlar).
+        if hasattr(self.model, "n_jobs"):
+            self.model.n_jobs = 1
 
         self.classes = self._get_classes()
         LOGGER.info(
@@ -225,6 +272,20 @@ class Layer2PayloadClassifier:
 
         heur_label, heur_conf, heur_reason = _heuristic_payload_check(normalized)
 
+        # Hızlı Yol (Fast-Path): Deterministik imza (SQLi/XSS/Traversal/CmdInj) yakalandıysa
+        # 200 ağaçlı ExtraTrees ensemble'ı beklemeye gerek kalmadan <0.5ms içinde dön.
+        if heur_label is not None:
+            return Layer2Result(
+                status="classified",
+                label=heur_label,
+                raw_label=heur_label,
+                confidence=heur_conf,
+                threshold=self.confidence_threshold,
+                payload_length=len(normalized),
+                reason=heur_reason,
+                score=int(round(heur_conf * 40)),
+            )
+
         raw_label = None
         confidence = None
 
@@ -234,35 +295,24 @@ class Layer2PayloadClassifier:
                 if self.vectorizer is not None
                 else [normalized]
             )
-            pred = self.model.predict(X_input)[0]
-            if self.label_encoder is not None:
-                try:
-                    raw_label = str(self.label_encoder.inverse_transform([pred])[0])
-                except Exception:
-                    raw_label = str(pred)
-            else:
-                raw_label = str(pred)
-
+            # Hem predict() hem predict_proba() çağırıp ağaçları 2 kez koşturmak yerine
+            # tek predict_proba() geçişiyle sınıf ve olasılığı aynı anda alıyoruz.
             probabilities = np.asarray(
                 self.model.predict_proba(X_input)[0], dtype=float
             )
-            confidence = float(np.max(probabilities))
+            best_idx = int(np.argmax(probabilities))
+            confidence = float(probabilities[best_idx])
+            if best_idx < len(self.classes):
+                raw_label = str(self.classes[best_idx])
+            else:
+                pred = self.model.predict(X_input)[0]
+                raw_label = (
+                    str(self.label_encoder.inverse_transform([pred])[0])
+                    if self.label_encoder is not None
+                    else str(pred)
+                )
         except Exception as exc:
             LOGGER.debug("Layer 2 ML predict fallback to heuristic: %s", exc)
-
-        # Eğer deterministik imza (SQLi/XSS/Traversal/CmdInj) yakalandıysa:
-        if heur_label is not None:
-            final_conf = max(float(confidence or 0.0), heur_conf)
-            return Layer2Result(
-                status="classified",
-                label=heur_label,
-                raw_label=raw_label or heur_label,
-                confidence=final_conf,
-                threshold=self.confidence_threshold,
-                payload_length=len(normalized),
-                reason=heur_reason,
-                score=int(round(final_conf * 40)),
-            )
 
         # ML modeli vectorizer eksikliği vb. nedeniyle çalışmadıysa ve imza da temizse:
         if raw_label is None or confidence is None:

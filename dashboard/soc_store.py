@@ -15,7 +15,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ALERTS_DIR = BASE_DIR / "alerts"
 DEFAULT_ATTACK_JSON = BASE_DIR / "cache" / "attack_enterprise.json"
 

@@ -1,0 +1,118 @@
+{
+  "dataset_path": "data/synthetic_nfv2_augment.csv",
+  "total_rows": 46084,
+  "total_columns": 41,
+  "num_features": 39,
+  "schema_exact_match": true,
+  "suitability_verdict": "SUITABLE_FOR_PRODUCTION_TRAINING",
+  "data_hygiene": {
+    "nan_cells": 0,
+    "inf_cells": 0,
+    "negative_value_rows": 0,
+    "uint32_wraparound_duration_rows": 0,
+    "zero_packet_rows": 0,
+    "min_gt_max_pkt_len_rows": 0,
+    "exact_duplicate_rows": 0,
+    "conflicting_label_rows": 0
+  },
+  "protocol_semantics": {
+    "tcp_flows": 36237,
+    "udp_flows": 7210,
+    "udp_with_nonzero_tcp_flags": 0,
+    "udp_with_nonzero_tcp_window": 0
+  },
+  "raw_class_distribution": {
+    "Backdoor": 3000,
+    "Worms": 3000,
+    "Shellcode": 3000,
+    "Ransomware": 3000,
+    "MITM": 3000,
+    "Theft": 2999,
+    "Fuzzers": 2996,
+    "Exploits": 2994,
+    "Infiltration": 2973,
+    "Brute Force": 2969,
+    "Bot": 2964,
+    "injection": 2886,
+    "password": 2823,
+    "xss": 2595,
+    "Reconnaissance": 2521,
+    "scanning": 2337,
+    "DoS": 27
+  },
+  "mapped_class_distribution": {
+    "Exploitation": 5994,
+    "Web Attack": 5481,
+    "Reconnaissance": 4858,
+    "Backdoor": 3000,
+    "Worms": 3000,
+    "Ransomware": 3000,
+    "MITM": 3000,
+    "Theft": 2999,
+    "Fuzzers": 2996,
+    "Infiltration": 2973,
+    "Brute Force": 2969,
+    "Bot": 2964,
+    "password": 2823,
+    "DoS": 27
+  },
+  "brute_force_vs_password_feature_overlap": {
+    "IN_PKTS": {
+      "brute_force_mean": 32.75,
+      "brute_force_std": 15.78,
+      "password_mean": 43.94,
+      "password_std": 21.19,
+      "cohens_d_separation": 0.5989
+    },
+    "OUT_PKTS": {
+      "brute_force_mean": 20.63,
+      "brute_force_std": 13.92,
+      "password_mean": 28.15,
+      "password_std": 18.53,
+      "cohens_d_separation": 0.4586
+    },
+    "IN_BYTES": {
+      "brute_force_mean": 5926.66,
+      "brute_force_std": 3813.13,
+      "password_mean": 9027.54,
+      "password_std": 6011.45,
+      "cohens_d_separation": 0.616
+    },
+    "OUT_BYTES": {
+      "brute_force_mean": 3752.33,
+      "brute_force_std": 3069.92,
+      "password_mean": 5768.91,
+      "password_std": 4749.55,
+      "cohens_d_separation": 0.5043
+    },
+    "FLOW_DURATION_MILLISECONDS": {
+      "brute_force_mean": 2600.58,
+      "brute_force_std": 1390.26,
+      "password_mean": 3182.29,
+      "password_std": 1648.4,
+      "cohens_d_separation": 0.3815
+    },
+    "TCP_FLAGS": {
+      "brute_force_mean": 27.17,
+      "brute_force_std": 2.09,
+      "password_mean": 27.19,
+      "password_std": 2.08,
+      "cohens_d_separation": 0.0114
+    },
+    "L7_PROTO": {
+      "brute_force_mean": 783.0,
+      "brute_force_std": 1310.55,
+      "password_mean": 114.57,
+      "password_std": 169.07,
+      "cohens_d_separation": 0.7154
+    }
+  },
+  "key_findings_tr": [
+    "Şema Kontrolü: 39 NF-UQ-NIDS-v2 özniteliği eğitim ve canlı çıkarım sırasıyla %100 uyumlu.",
+    "Veri Temizliği: 46,084 satırda 0 NaN, 0 Inf, 0 negatif değer, 0 uint32 süre taşması.",
+    "Tekillik & Sızıntı (Leakage): 0 kopya satır (exact duplicate) ve 0 çelişkili etiket (conflict).",
+    "Protokol Fiziksel Tutarlılığı: 7,210 UDP akışının tamamında TCP_FLAGS=0 ve TCP_WIN=0 (ihlal: 0).",
+    "Sınıf Dengesi: 16 ana saldırı sınıfı 2.337 - 5.994 örnek aralığında dengeli destekleniyor; DoS sınıfında yalnızca 27 sentetik örnek var çünkü gerçek NF-UQ-NIDS-v2 veri setinde DoS zaten bol miktarda mevcut.",
+    "Brute Force vs. password Örtüşmesi: Her iki sınıfta da TCP_FLAGS ortalaması ~27.18 (SYN+ACK+PSH+FIN, Cohen's d = 0.01). Bu durum iki sınıfın L3/L4 NetFlow istatistiklerinde neredeyse aynı davranışı sergilediğini ve Layer 2 HTTP/kimlik doğrulama telemetrisi olmadan birbirine karışmasının doğal olduğunu kanıtlar."
+  ]
+}

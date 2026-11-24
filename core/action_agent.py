@@ -12,6 +12,7 @@ savunma araçlarını (Tools) seçer ve lokalde aksiyon alır:
   - create_incident_case : SOC vaka kaydı (Incident Ticket) açar ve ledger'a kaydeder
 """
 
+import ipaddress
 import json
 import re
 import subprocess
@@ -22,7 +23,12 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import unquote
 
-BASE_DIR = Path(__file__).resolve().parent
+try:
+    from prompt_safety import UNTRUSTED_NOTICE, wrap_untrusted
+except ImportError:  # pragma: no cover
+    from core.prompt_safety import UNTRUSTED_NOTICE, wrap_untrusted
+
+BASE_DIR = Path(__file__).resolve().parent.parent
 ALERTS_DIR = BASE_DIR / "alerts"
 
 ACTIONS_LEDGER_FILE = ALERTS_DIR / "actions_ledger.json"
@@ -38,6 +44,19 @@ AGENT_KEEP_ALIVE = "30m"
 AGENT_NUM_CTX = 3072
 AGENT_NUM_PREDICT = 320
 AGENT_DISABLE_THINKING = True
+
+# "hybrid"        -> bilinen teknikler (T1190, T1110, T1046, T1595, T1499...) ve
+#                    imza hızlı yolu için deterministik playbook; diğerleri Qwen
+# "llm"           -> her zaman Qwen (eski davranış, ~20-30 sn)
+# "deterministic" -> hiç LLM çağırma
+# Ölçüm: Qwen planı 27.5 sn sürüp yine de 'fallback_playbook'a düşüyordu
+# (320 token çıktı sınırında JSON yarım kalıyor) -> zaman tamamen boşa gidiyordu.
+ACTION_PLANNER_MODE = "hybrid"
+PLAYBOOK_TECHNIQUES = {
+    "T1190", "T1189", "T1110", "T1110.001", "T1046",
+    "T1595", "T1595.002", "T1595.003", "T1498", "T1499",
+    "T1041", "T1078",
+}
 
 # True iken macOS pfctl firewall komutunu simüle eder ve JSON kurallarına yazar (güvenli mod).
 # Gerçekten macOS pfctl tablosuna IP eklemek için False yapılabilir.
@@ -79,6 +98,16 @@ def tool_block_ip(ip: str, duration_minutes: int = 60, reason: str = "", mitre_i
     if not ip_str:
         return {"tool": "block_ip", "status": "skipped", "reason": "empty_ip"}
 
+    # LLM çıktısı güvenilmez: yalnızca tek, geçerli, global (public) IP kabul edilir.
+    # CIDR ("0.0.0.0/0"), opsiyon benzeri ("-f"), hostname ve private/loopback/
+    # multicast/link-local adresler firewall'a ASLA gitmez.
+    try:
+        parsed_ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return {"tool": "block_ip", "status": "skipped", "reason": "invalid_ip", "target_ip": ip_str[:64]}
+    ip_str = str(parsed_ip)
+    unsafe_target = not parsed_ip.is_global or parsed_ip.is_multicast
+
     try:
         duration_minutes = max(5, min(10080, int(duration_minutes)))
     except (TypeError, ValueError):
@@ -87,7 +116,7 @@ def tool_block_ip(ip: str, duration_minutes: int = 60, reason: str = "", mitre_i
     pf_cmd = ["sudo", "pfctl", "-t", "mitre_soc_blocklist", "-T", "add", ip_str]
     mode = "simulated"
 
-    if ip_str in PROTECTED_IPS:
+    if ip_str in PROTECTED_IPS or unsafe_target:
         mode = "protected_whitelist_simulated"
     elif not DRY_RUN_FIREWALL:
         try:
@@ -318,7 +347,9 @@ def _deterministic_fallback_plan(agent_input: dict) -> dict:
             },
         })
 
-    query_or_uri = http_ev.get("query") or http_ev.get("path") or (indicators[0] if indicators else "")
+    query_or_uri = (
+        http_ev.get("query") or http_ev.get("path") or (indicators[0] if indicators else "")
+    ) if http_ev else ""
     if query_or_uri:
         calls.append({
             "tool_name": "add_waf_rule",
@@ -429,13 +460,13 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
     }
 
     messages = [
-        {"role": "system", "content": AGENT_SYSTEM_PROMPT},
+        {"role": "system", "content": AGENT_SYSTEM_PROMPT + "\n\n" + UNTRUSTED_NOTICE},
         {
             "role": "user",
             "content": (
                 "Select and parameterize the defensive SOAR tool calls for this "
                 "confirmed cyber attack:\n\n"
-                + json.dumps(agent_input, ensure_ascii=False, default=str)
+                + wrap_untrusted(agent_input)
             ),
         },
     ]
@@ -443,12 +474,27 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
     plan = None
     used_fallback = False
 
-    try:
-        response = _chat_agent(messages)
-        content = (response.get("message") or {}).get("content", "")
-        plan = _parse_json(content)
-    except Exception as exc:
-        print("ACTION AGENT LLM WARNING (using deterministic fallback) ->", repr(exc))
+    tech_ids = {
+        str(t.get("id")) for t in techniques if isinstance(t, dict) and t.get("id")
+    }
+    use_playbook = bool(
+        ACTION_PLANNER_MODE == "deterministic"
+        or (
+            ACTION_PLANNER_MODE == "hybrid"
+            and (
+                validation.get("reason") == "signature_fast_path"
+                or (tech_ids and tech_ids <= PLAYBOOK_TECHNIQUES)
+            )
+        )
+    )
+
+    if not use_playbook:
+        try:
+            response = _chat_agent(messages)
+            content = (response.get("message") or {}).get("content", "")
+            plan = _parse_json(content)
+        except Exception as exc:
+            print("ACTION AGENT LLM WARNING (using deterministic fallback) ->", repr(exc))
 
     if not isinstance(plan, dict) or not isinstance(plan.get("tool_calls"), list) or not plan.get("tool_calls"):
         plan = _deterministic_fallback_plan(agent_input)
@@ -496,7 +542,10 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
     if (
         "add_waf_rule" not in executed_tools
         and l2_status == "classified"
-        and l2_label in ("sql_injection", "xss", "path_traversal", "command_injection")
+        and l2_label in (
+            "sql_injection", "xss", "path_traversal", "command_injection",
+            "ssrf", "ssti_rce", "jndi_exploit", "privilege_escalation",
+        )
     ):
         indicators = validation.get("malicious_indicators") or []
         pattern = (
@@ -522,6 +571,8 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
         and b.get("behavior") in (
             "http_parameter_enumeration",
             "http_credential_brute_force",
+            "sensitive_directory_bruteforce",
+            "http_application_flood",
             "multi_port_service_scan",
             "high_connection_rate",
             "port_scan",
@@ -543,7 +594,10 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
 
     action_report = {
         "status": "completed",
-        "reason": "fallback_playbook" if used_fallback else "qwen_soar_agent",
+        "reason": (
+            "deterministic_playbook" if use_playbook
+            else ("fallback_playbook" if used_fallback else "qwen_soar_agent")
+        ),
         "model": AGENT_MODEL,
         "mitre_mitigation_id": str(plan.get("mitre_mitigation_id") or "M1030"),
         "mitigation_name": str(plan.get("mitigation_name") or "Network Intrusion Prevention"),

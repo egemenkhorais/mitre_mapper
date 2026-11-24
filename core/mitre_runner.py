@@ -22,16 +22,24 @@ from pathlib import Path
 
 import numpy as np
 
-from network_mitre import filter_mitre_analysis
-
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
+CORE_DIR = Path(__file__).resolve().parent
 MITRE_DIR = BASE_DIR / "mitre"
 
-for _path in (BASE_DIR, MITRE_DIR):
+for _path in (BASE_DIR, CORE_DIR, MITRE_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from network_mitre import filter_mitre_analysis
+
 MITRE_CANDIDATE_COUNT = 8
+
+# Layer 2 deterministik web exploit imzası varsa Qwen çağrısını atla (T1190 sabit).
+MITRE_SIGNATURE_FAST_PATH = True
+_WEB_EXPLOIT_LABELS = {
+    "sql_injection", "xss", "path_traversal", "command_injection", "web_attack",
+    "ssrf", "ssti_rce", "jndi_exploit",
+}
 
 # os.chdir süreç geneli olduğu için (soc_api çok thread'li) kilitli.
 _mitre_lock = threading.RLock()
@@ -394,6 +402,84 @@ def run_mitre_analysis(
 
     started = time.perf_counter()
 
+    # Hızlı yol: Layer 2 deterministik bir web exploit imzası yakaladıysa teknik
+    # zaten belli (T1190). Qwen'e sormak ~8.6 sn sürüyor ve hep aynı cevabı veriyor.
+    if (
+        MITRE_SIGNATURE_FAST_PATH
+        and l2_status == "classified"
+        and l2_label in _WEB_EXPLOIT_LABELS
+        and l2_conf >= 0.90
+    ):
+        fast_tech = {
+            "id": "T1190",
+            "name": "Exploit Public-Facing Application",
+            "confidence": round(l2_conf, 2),
+            "reason": f"HTTP {l2_label} exploit payload matched deterministic signature",
+        }
+        fast_tactics = ["initial-access"]
+        if l2_label == "jndi_exploit":
+            fast_tech["name"] = "Exploit Public-Facing Application (Log4Shell JNDI)"
+        elif l2_label == "ssrf":
+            fast_tech["name"] = "Exploit Public-Facing Application (SSRF)"
+        elif l2_label == "ssti_rce":
+            fast_tech["name"] = "Exploit Public-Facing Application (SSTI RCE)"
+
+        fast_response = {
+            "status": "completed",
+            "reason": "signature_fast_path",
+            "result": {"techniques": [fast_tech]},
+            "candidates": [
+                {
+                    "rank": 1,
+                    "id": fast_tech["id"],
+                    "name": fast_tech["name"],
+                    "tactics": fast_tactics,
+                }
+            ],
+            "timing": {
+                "retrieval_seconds": 0.0,
+                "qwen_seconds": 0.0,
+                "total_seconds": time.perf_counter() - started,
+            },
+        }
+        return filter_mitre_analysis(fast_response, has_payload_evidence=True)
+
+    # Hızlı yol (Privilege Escalation / Auth Bypass): T1078
+    if (
+        MITRE_SIGNATURE_FAST_PATH
+        and l2_status == "classified"
+        and l2_label == "privilege_escalation"
+        and l2_conf >= 0.90
+    ):
+        fast_response = {
+            "status": "completed",
+            "reason": "signature_fast_path",
+            "result": {
+                "techniques": [
+                    {
+                        "id": "T1078",
+                        "name": "Valid Accounts",
+                        "confidence": round(l2_conf, 2),
+                        "reason": "Privilege escalation / unsigned JWT auth bypass payload detected",
+                    }
+                ]
+            },
+            "candidates": [
+                {
+                    "rank": 1,
+                    "id": "T1078",
+                    "name": "Valid Accounts",
+                    "tactics": ["defense-evasion", "persistence", "privilege-escalation", "initial-access"],
+                }
+            ],
+            "timing": {
+                "retrieval_seconds": 0.0,
+                "qwen_seconds": 0.0,
+                "total_seconds": time.perf_counter() - started,
+            },
+        }
+        return filter_mitre_analysis(fast_response, has_payload_evidence=True)
+
     try:
         analyze_mitre = _load_mitre_functions()["analyze_mitre"]
 
@@ -544,6 +630,39 @@ def run_mitre_analysis(
                     "confidence": round(float(validation.get("confidence") or 0.88), 2),
                     "visibility": "flow_visible",
                     "reason": "Sequential HTTP endpoint parameter enumeration detected",
+                }
+            elif any(
+                isinstance(b, dict) and b.get("behavior") == "sensitive_directory_bruteforce"
+                for b in enriched_findings
+            ):
+                fallback_tech = {
+                    "id": "T1595.003",
+                    "name": "Active Scanning: Wordlist Scanning",
+                    "confidence": round(float(validation.get("confidence") or 0.90), 2),
+                    "visibility": "content_visible",
+                    "reason": "Forced browsing against sensitive configuration and backup paths",
+                }
+            elif any(
+                isinstance(b, dict) and b.get("behavior") == "http_application_flood"
+                for b in enriched_findings
+            ):
+                fallback_tech = {
+                    "id": "T1499",
+                    "name": "Endpoint Denial of Service",
+                    "confidence": round(float(validation.get("confidence") or 0.90), 2),
+                    "visibility": "flow_visible",
+                    "reason": "High-rate application-layer HTTP request flood",
+                }
+            elif any(
+                isinstance(b, dict) and b.get("behavior") == "suspicious_data_exfiltration"
+                for b in enriched_findings
+            ):
+                fallback_tech = {
+                    "id": "T1041",
+                    "name": "Exfiltration Over C2 Channel",
+                    "confidence": round(float(validation.get("confidence") or 0.92), 2),
+                    "visibility": "content_visible",
+                    "reason": "Large unauthorized data dump uploaded via HTTP POST",
                 }
             elif str(layer1_label).strip().lower() in {"brute force", "password"}:
                 fallback_tech = {

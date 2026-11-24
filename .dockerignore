@@ -1,0 +1,22 @@
+# Sanal ortamlar ve IDE dosyaları
+.venv/
+venv/
+env/
+.idea/
+.vscode/
+__pycache__/
+*.py[cod]
+*$py.class
+.DS_Store
+
+# Git geçmişi ve çalışma zamanı geçici logları
+.git/
+alerts/*.json
+alerts/*.pcap
+alerts/*.tmp
+mlruns/
+
+# Devasa ham veri setleri (eğitilmiş artefaktlar dahil edilir)
+data/NF-UQ-NIDS-v2.csv
+*.pcap
+*.pcapng

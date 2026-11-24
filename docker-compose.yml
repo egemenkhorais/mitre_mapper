@@ -1,0 +1,37 @@
+services:
+  # 1. FastAPI Asenkron Hibrit Inference Servisi (<10ms Senkron XGBoost/TF-IDF + Arka Plan LLM)
+  hybrid-inference-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mitre-soc-hybrid-api
+    ports:
+      - "8000:8000"
+    environment:
+      - OMP_NUM_THREADS=1
+      - OLLAMA_URL=http://host.docker.internal:11434/api/chat
+    volumes:
+      - ./alerts:/app/alerts
+      - ./artifacts:/app/artifacts
+      - ./mlruns:/app/mlruns
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # 2. Gerçek Zamanlı SOC Dashboard & Olay İnceleme Sunucusu (http://127.0.0.1:8765)
+  soc-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mitre-soc-dashboard
+    command: ["python3", "dashboard/soc_api.py", "--host", "0.0.0.0", "--port", "8765"]
+    ports:
+      - "8765:8765"
+    environment:
+      - OLLAMA_URL=http://host.docker.internal:11434/api/chat
+    volumes:
+      - ./alerts:/app/alerts
+      - ./artifacts:/app/artifacts
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
