@@ -1,6 +1,4 @@
-import math
 import re
-from collections import defaultdict
 
 # Behavior-level (not technique-level) query seeds.
 # Unknown behaviors fall back to their own name.

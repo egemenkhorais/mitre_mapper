@@ -29,7 +29,6 @@ import ctypes
 import json
 import os
 import platform
-import sys
 import warnings
 from pathlib import Path
 from typing import Any
@@ -77,8 +76,6 @@ import pandas as pd
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
-    classification_report,
-    confusion_matrix,
     f1_score,
     precision_recall_fscore_support,
 )

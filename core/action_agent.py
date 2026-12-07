@@ -14,11 +14,13 @@ savunma araçlarını (Tools) seçer ve lokalde aksiyon alır:
 
 import ipaddress
 import json
+import os
 import re
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from urllib.parse import unquote
@@ -37,8 +39,9 @@ BLOCKED_IPS_FILE = ALERTS_DIR / "blocked_ips.json"
 RATE_LIMITS_FILE = ALERTS_DIR / "rate_limits.json"
 INCIDENTS_FILE = ALERTS_DIR / "incidents.json"
 
-OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
-AGENT_MODEL = "qwen3:8b"
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_URL = os.getenv("OLLAMA_URL", f"{OLLAMA_HOST}/api/chat")
+AGENT_MODEL = os.getenv("SOC_LLM_MODEL", os.getenv("AGENT_MODEL", "qwen35-uncensored:latest"))
 AGENT_TIMEOUT = 90
 AGENT_KEEP_ALIVE = "30m"
 AGENT_NUM_CTX = 3072
@@ -55,7 +58,7 @@ ACTION_PLANNER_MODE = "hybrid"
 PLAYBOOK_TECHNIQUES = {
     "T1190", "T1189", "T1110", "T1110.001", "T1046",
     "T1595", "T1595.002", "T1595.003", "T1498", "T1499",
-    "T1041", "T1078",
+    "T1041", "T1078", "T1568.002", "T1048.003", "T1071",
 }
 
 # True iken macOS pfctl firewall komutunu simüle eder ve JSON kurallarına yazar (güvenli mod).
@@ -307,6 +310,8 @@ def _chat_agent(messages):
         payload["think"] = False
 
     def _post(body):
+        if urllib.parse.urlparse(OLLAMA_URL).scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported OLLAMA_URL scheme: {OLLAMA_URL!r}")
         req = urllib.request.Request(
             OLLAMA_URL,
             data=json.dumps(body).encode("utf-8"),

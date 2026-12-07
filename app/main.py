@@ -19,13 +19,17 @@ Mimari Akış:
 
 from __future__ import annotations
 
+import asyncio
+import hmac
+import os
+import re
 import sys
 import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 # Proje kök dizinini ve core/dashboard paketlerini sys.path'e ekle
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -41,7 +45,9 @@ ensure_macos_libomp()
 import joblib
 import json
 import numpy as np
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from action_agent import run_action_agent, skipped_action
 from app.schemas import (
@@ -54,10 +60,18 @@ from app.schemas import (
     Layer2PredictionSummary,
 )
 from behaviour_engine import detect_behaviors, update_host_state
+from core.event_bus import (
+    CHANNEL_ALERTS_PUBSUB,
+    STREAM_ZEEK_CONN,
+    STREAM_ZEEK_DNS,
+    STREAM_ZEEK_HTTP,
+    RedisStreamBus,
+)
 from correlation_engine import correlate
 from layer2_runtime import Layer2PayloadClassifier
 from mitre_runner import run_mitre_from_alert, safe_json_value, skipped_mitre
 from threat_validator import (
+    VALIDATOR_MODEL,
     context_from_alert,
     is_attack_verdict,
     validate_threat,
@@ -395,20 +409,135 @@ def _run_deep_soc_llm_pipeline(alert_json_path: Path, alert_payload: dict[str, A
 # =====================================================================
 # FASTAPI ENDPOINTS
 # =====================================================================
+class ZeekIngestRequest(BaseModel):
+    log_type: Literal["conn", "http", "dns"]
+    records: list[dict[str, Any]] = Field(default_factory=list, max_length=2000)
+
+
+_ZEEK_INGEST_STREAMS = {
+    "conn": STREAM_ZEEK_CONN,
+    "http": STREAM_ZEEK_HTTP,
+    "dns": STREAM_ZEEK_DNS,
+}
+_LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+_NON_ALERT_JSONS = frozenset(
+    {"actions_ledger.json", "waf_rules.json", "blocked_ips.json", "rate_limits.json", "incidents.json"}
+)
+_ALERT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+\.json$")
+
+
+def _require_soc_auth(request: Request) -> None:
+    """Allow loopback traffic locally; require SOC_API_TOKEN for remote callers."""
+    client_host = request.client.host if request.client else ""
+    if client_host in _LOOPBACK_CLIENTS:
+        return
+    token = os.getenv("SOC_API_TOKEN", "")
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail="Remote access requires SOC_API_TOKEN (X-SOC-Token or Bearer token).",
+        )
+    supplied = request.headers.get("X-SOC-Token") or ""
+    auth = request.headers.get("Authorization") or ""
+    if auth.lower().startswith("bearer "):
+        supplied = auth[7:].strip()
+    if not supplied or not hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Invalid or missing SOC_API_TOKEN.")
+
+
 @app.get("/api/v1/health")
 async def health_check() -> dict[str, Any]:
-    _load_models_if_needed()
+    try:
+        _load_models_if_needed()
+    except Exception:
+        pass
+    zeek_v2_ready = {
+        "xgb_zeek_v2": (BASE_DIR / "artifacts" / "xgb_zeek_v2.joblib").is_file(),
+        "http_zeek_tfidf_v2": (BASE_DIR / "models" / "http_zeek_tfidf_v2.joblib").is_file(),
+        "dns_zeek_detector_v2": (BASE_DIR / "models" / "dns_zeek_detector_v2.joblib").is_file(),
+    }
+    redis_health = RedisStreamBus().stream_health()
     return {
         "status": "ok",
         "service": "MITRE-SOC-Hybrid-FastAPI",
+        "llm_model": VALIDATOR_MODEL,
         "layer1_model_loaded": STATE.xgb_model is not None,
         "layer1_classes": list(STATE.label_encoder.classes_) if STATE.label_encoder else [],
         "layer2_model_loaded": STATE.layer2_classifier is not None,
         "expected_feature_count": len(EXPECTED_39_FEATURES),
+        "zeek_v2_models_ready": zeek_v2_ready,
+        "redis_streams": redis_health,
     }
 
 
-@app.post("/api/v1/infer/flow", response_model=HybridInferenceResponse)
+@app.post("/api/v1/zeek/ingest", dependencies=[Depends(_require_soc_auth)])
+async def ingest_zeek_logs(request: ZeekIngestRequest) -> dict[str, Any]:
+    """Zeek JSON conn/http/dns kayıtlarını doğrudan Redis Streams'e yayınlar."""
+    stream = _ZEEK_INGEST_STREAMS[request.log_type]
+    bus = RedisStreamBus()
+    try:
+        bus.client.ping()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Redis service unavailable.")
+
+    msg_ids = [bus.publish(stream, rec) for rec in request.records]
+    return {"status": "queued", "stream": stream, "published": len(msg_ids), "last_id": msg_ids[-1] if msg_ids else None}
+
+
+@app.get("/api/v1/stream", dependencies=[Depends(_require_soc_auth)])
+async def stream_alerts_sse() -> StreamingResponse:
+    """Redis Pub/Sub üzerinden canlı SOC uyarılarını SSE (text/event-stream) olarak yayınlar."""
+    async def _event_gen():
+        redis_url = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+        async_client = None
+        pubsub = None
+        try:
+            import redis.asyncio as aioredis
+
+            async_client = aioredis.from_url(redis_url, decode_responses=True)
+            await async_client.ping()
+            pubsub = async_client.pubsub()
+            await pubsub.subscribe(CHANNEL_ALERTS_PUBSUB)
+        except Exception:
+            pubsub = None
+
+        last_beat = time.monotonic()
+        try:
+            yield ": connected\n\n"
+            while True:
+                if pubsub is not None:
+                    msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                    if msg and msg.get("data"):
+                        yield f"event: alert\ndata: {msg['data']}\n\n"
+                        last_beat = time.monotonic()
+                        continue
+                else:
+                    await asyncio.sleep(1.0)
+
+                if time.monotonic() - last_beat >= 15.0:
+                    yield ": keepalive\n\n"
+                    last_beat = time.monotonic()
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.unsubscribe(CHANNEL_ALERTS_PUBSUB)
+                    await pubsub.close()
+                except Exception:
+                    pass
+            if async_client is not None:
+                try:
+                    await async_client.close()
+                except Exception:
+                    pass
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
+@app.post("/api/v1/infer/flow", response_model=HybridInferenceResponse, dependencies=[Depends(_require_soc_auth)])
 async def infer_flow_hybrid(
     request: HybridInferenceRequest,
     background_tasks: BackgroundTasks,
@@ -659,15 +788,18 @@ async def infer_flow_hybrid(
     )
 
 
-@app.get("/api/v1/alerts/{alert_id}")
+@app.get("/api/v1/alerts/{alert_id}", dependencies=[Depends(_require_soc_auth)])
 async def get_alert_status(alert_id: str) -> dict[str, Any]:
     """Arka planda çalışan veya tamamlanan SOC raporunun güncel durumunu döner."""
     safe_id = Path(alert_id).name
     if not safe_id.endswith(".json"):
         safe_id = f"{safe_id}.json"
-    alert_path = ALERTS_DIR / safe_id
-    if not alert_path.is_file():
-        raise HTTPException(status_code=404, detail=f"Alert bulunamadı: {alert_id}")
+    if not _ALERT_ID_RE.fullmatch(safe_id) or safe_id in _NON_ALERT_JSONS:
+        raise HTTPException(status_code=400, detail="Invalid alert identifier.")
+    alerts_root = ALERTS_DIR.resolve()
+    alert_path = (alerts_root / safe_id).resolve()
+    if alert_path.parent != alerts_root or not alert_path.is_file():
+        raise HTTPException(status_code=404, detail="Alert not found.")
 
     with alert_path.open("r", encoding="utf-8") as f:
         return json.load(f)

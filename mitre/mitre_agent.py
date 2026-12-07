@@ -1,8 +1,15 @@
 import json
+import os
 import re
 import time
+from urllib.parse import urlparse
 
 import requests
+
+try:
+    from core.prompt_safety import UNTRUSTED_NOTICE, wrap_untrusted
+except ImportError:  # pragma: no cover
+    from prompt_safety import UNTRUSTED_NOTICE, wrap_untrusted
 
 try:
     from .mitre_retriever import MitreRetriever
@@ -10,29 +17,40 @@ except ImportError:
     from mitre_retriever import MitreRetriever
 from mitre_multi_retriever import retrieve_candidates
 
-OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
-MODEL_NAME = "qwen3:8b"
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_URL = os.getenv("MITRE_OLLAMA_URL", f"{OLLAMA_HOST}/api/generate")
+MODEL_NAME = os.getenv("SOC_LLM_MODEL", os.getenv("MITRE_MODEL", "qwen35-uncensored:latest"))
 CANDIDATE_COUNT = 8
 MAX_TECHNIQUES = 3
 
 RETRIEVER = MitreRetriever()
 
 
+def _post_generate(payload):
+    if urlparse(OLLAMA_URL).scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported OLLAMA_URL scheme: {OLLAMA_URL!r}")
+    resp = requests.post(OLLAMA_URL, json=payload, timeout=180)
+    if resp.status_code == 400 and "think" in payload:
+        fallback = dict(payload)
+        fallback.pop("think", None)
+        resp = requests.post(OLLAMA_URL, json=fallback, timeout=180)
+    resp.raise_for_status()
+    return resp.json()
+
+
 def warm_up():
     """Load the model into memory once, so load time is not counted per event."""
     started = time.perf_counter()
-    requests.post(
-        OLLAMA_URL,
-        json={
+    _post_generate(
+        {
             "model": MODEL_NAME,
             "prompt": "ok",
             "stream": False,
             "think": False,
             "keep_alive": "30m",
-            "options": {"num_predict": 1},
-        },
-        timeout=180,
-    ).raise_for_status()
+            "options": {"num_predict": 1, "num_ctx": 3072},
+        }
+    )
     return time.perf_counter() - started
 
 
@@ -63,10 +81,11 @@ def _candidate_lines(candidates):
 
 
 def _build_prompt(evidence, candidates):
-    evidence_json = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
+    wrapped_evidence = wrap_untrusted(evidence)
 
     return f"""/no_think
 You are a senior MITRE ATT&CK analyst. Decide which techniques the SOC evidence supports.
+{UNTRUSTED_NOTICE}
 
 Rules:
 - Choose from CANDIDATES only, using the exact id.
@@ -79,7 +98,7 @@ Rules:
 - Return JSON only.
 
 SOC EVIDENCE:
-{evidence_json}
+{wrapped_evidence}
 
 CANDIDATES (id | name | tactics):
 {_candidate_lines(candidates)}
@@ -129,9 +148,8 @@ def analyze_mitre(attack_label, confidence, behavioral_findings, host_state=None
 
     # Stage 2: one local Qwen call
     started = time.perf_counter()
-    response = requests.post(
-        OLLAMA_URL,
-        json={
+    body = _post_generate(
+        {
             "model": MODEL_NAME,
             "prompt": _build_prompt(evidence, candidates),
             "stream": False,
@@ -141,11 +159,8 @@ def analyze_mitre(attack_label, confidence, behavioral_findings, host_state=None
             # num_ctx Validator/Action ile AYNI olmalı (3072); farklı olursa Ollama
             # modeli her geçişte yeniden yükler (ölçülen load_duration ≈ 3.9 sn).
             "options": {"temperature": 0, "num_predict": 160, "num_ctx": 3072},
-        },
-        timeout=120,
+        }
     )
-    response.raise_for_status()
-    body = response.json()
     qwen_seconds = time.perf_counter() - started
 
     result = _parse_json(body.get("response", ""))

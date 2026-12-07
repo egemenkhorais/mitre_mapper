@@ -11,3 +11,7 @@ mlruns/
 __pycache__/
 .DS_Store
 logs/
+.env.*
+data/raw/
+*.parquet
+*.labeled

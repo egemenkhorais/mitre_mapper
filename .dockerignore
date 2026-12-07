@@ -11,6 +11,9 @@ __pycache__/
 
 # Git geçmişi ve çalışma zamanı geçici logları
 .git/
+.env
+.env.*
+logs/
 alerts/*.json
 alerts/*.pcap
 alerts/*.tmp
@@ -18,5 +21,8 @@ mlruns/
 
 # Devasa ham veri setleri (eğitilmiş artefaktlar dahil edilir)
 data/NF-UQ-NIDS-v2.csv
+data/raw/
+*.parquet
+*.labeled
 *.pcap
 *.pcapng

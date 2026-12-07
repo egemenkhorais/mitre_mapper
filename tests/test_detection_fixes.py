@@ -99,3 +99,70 @@ def test_slim_context_strips_noise_and_caps_lists():
     ev = slim["behavioral_findings"][0]["evidence"]
     assert len(ev["observed_queries"]) == 5
     assert len(ev["recent_requests"]) == 5
+    assert "src_port_service" not in slim["network"]
+    assert "avg_packet_size" not in slim["flow_telemetry"]
+
+
+def test_compact_llm_json_keys_normalized(monkeypatch):
+    monkeypatch.setattr(
+        tv,
+        "_chat",
+        lambda messages, **kwargs: {
+            "message": {
+                "content": '{"v":"Malicious","c":92,"ind":["POST /x"],"r":"Clear scan pattern."}'
+            }
+        },
+    )
+    res = tv.validate_threat(
+        {
+            "network_facts": {"protocol": "TCP", "src_ip": "1.2.3.4", "dst_ip": "10.0.0.2", "dst_port": 80},
+            "flow": {"packet_count": 5},
+        }
+    )
+    assert res["status"] == "completed"
+    assert res["verdict"] == "Malicious"
+    assert res["confidence"] == 0.92
+    assert res["malicious_indicators"] == ["POST /x"]
+    assert res["reasoning"] == "Clear scan pattern."
+    assert res["recommended_next_step"]
+
+
+def test_behavioral_fast_path_for_unambiguous_rules_and_llm_for_nuanced():
+    scan_res = tv._behavioral_fast_path(
+        {
+            "behavioral_findings": [
+                {
+                    "behavior": "multi_port_service_scan",
+                    "evidence": {"target_ip": "10.0.0.2", "unique_dst_ports": 6, "scanned_ports": [21, 22, 80, 443, 445, 8080]},
+                }
+            ]
+        },
+        time.perf_counter(),
+    )
+    assert scan_res is not None
+    assert scan_res["reason"] == "behavioral_fast_path"
+    assert scan_res["verdict"] == "Malicious"
+
+    dga_res = tv._behavioral_fast_path(
+        {
+            "behavioral_findings": [
+                {
+                    "behavior": "dga_domain_generation",
+                    "evidence": {"query": "x7q9m2k4v8p1.biz", "rcode_name": "NXDOMAIN", "dns_confidence": 0.99},
+                }
+            ]
+        },
+        time.perf_counter(),
+    )
+    assert dga_res is not None
+    assert dga_res["reason"] == "behavioral_fast_path"
+    assert dga_res["verdict"] == "Malicious"
+
+    assert tv._behavioral_fast_path(
+        {"behavioral_findings": [{"behavior": "http_parameter_enumeration", "evidence": {"distinct_query_count": 4}}]},
+        time.perf_counter(),
+    ) is None
+    assert tv._behavioral_fast_path(
+        {"behavioral_findings": [{"behavior": "non_http_connection_burst", "evidence": {"flows_to_target": 16}}]},
+        time.perf_counter(),
+    ) is None

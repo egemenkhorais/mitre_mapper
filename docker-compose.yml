@@ -1,34 +1,88 @@
 services:
-  # 1. FastAPI Asenkron Hibrit Inference Servisi (<10ms Senkron XGBoost/TF-IDF + Arka Plan LLM)
+  # 1. Redis Streams + TTL Korelasyon & State Katmanı (Faz 1)
+  redis:
+    image: redis:7-alpine
+    container_name: mitre-soc-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # 2. Zeek-Native ML + HTTP TF-IDF + DNS + Async Uncensored Qwen Validator Worker Filosu
+  zeek-workers:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mitre-soc-workers
+    command: ["python3", "-m", "workers.run_all", "--zeek-log-dir", "/app/logs/zeek_live", "--skip-warmup"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - OLLAMA_HOST=http://host.docker.internal:11434
+      - OLLAMA_URL=http://host.docker.internal:11434/api/chat
+      - SOC_LLM_MODEL=${SOC_LLM_MODEL:-qwen35-uncensored:latest}
+      - MITRE_MODE=${MITRE_MODE:-on_demand}
+    volumes:
+      - ./alerts:/app/alerts
+      - ./artifacts:/app/artifacts
+      - ./models:/app/models
+      - ./logs:/app/logs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # 3. FastAPI Asenkron Hibrit Inference + Zeek Ingest + SSE Servisi (:8000)
   hybrid-inference-api:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: mitre-soc-hybrid-api
+    depends_on:
+      redis:
+        condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - OMP_NUM_THREADS=1
+      - REDIS_URL=redis://redis:6379/0
+      - OLLAMA_HOST=http://host.docker.internal:11434
       - OLLAMA_URL=http://host.docker.internal:11434/api/chat
+      - SOC_LLM_MODEL=${SOC_LLM_MODEL:-qwen35-uncensored:latest}
+      - SOC_API_TOKEN=${SOC_API_TOKEN:-}
     volumes:
       - ./alerts:/app/alerts
       - ./artifacts:/app/artifacts
+      - ./models:/app/models
       - ./mlruns:/app/mlruns
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
-  # 2. Gerçek Zamanlı SOC Dashboard & Olay İnceleme Sunucusu (http://127.0.0.1:8765)
+  # 4. Gerçek Zamanlı SOC Dashboard & Olay İnceleme Sunucusu (http://127.0.0.1:8765)
   soc-dashboard:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: mitre-soc-dashboard
+    depends_on:
+      redis:
+        condition: service_healthy
     command: ["python3", "dashboard/soc_api.py", "--host", "0.0.0.0", "--port", "8765"]
     ports:
-      - "8765:8765"
+      - "127.0.0.1:8765:8765"
     environment:
+      - REDIS_URL=redis://redis:6379/0
+      - OLLAMA_HOST=http://host.docker.internal:11434
       - OLLAMA_URL=http://host.docker.internal:11434/api/chat
+      - SOC_LLM_MODEL=${SOC_LLM_MODEL:-qwen35-uncensored:latest}
+      - SOC_API_TOKEN=${SOC_API_TOKEN:-}
     volumes:
       - ./alerts:/app/alerts
       - ./artifacts:/app/artifacts

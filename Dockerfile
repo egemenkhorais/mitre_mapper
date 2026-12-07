@@ -59,8 +59,13 @@ WORKDIR /app
 COPY . /app
 
 # Çalışma zamanı dizinlerini hazırla ve başlangıçta libxgboost + libgomp1 doğrulaması yap
-RUN mkdir -p /app/alerts /app/mlruns /app/cache && \
+RUN groupadd --system appuser && \
+    useradd --system --gid appuser --home /app appuser && \
+    mkdir -p /app/alerts /app/mlruns /app/cache /app/logs && \
+    chown -R appuser:appuser /app/alerts /app/mlruns /app/cache /app/logs && \
     python -c "import xgboost, joblib; print('XGBoost + OpenMP (libgomp1) verified:', xgboost.__version__)"
+
+USER appuser
 
 EXPOSE 8000 8765
 

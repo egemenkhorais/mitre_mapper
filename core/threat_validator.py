@@ -13,10 +13,12 @@ Soru artık "bu hangi MITRE tekniği?" değil:
 
 import ipaddress
 import json
+import os
 import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:  # core/ sys.path'te; paket olarak da import edilebilsin
@@ -36,28 +38,34 @@ except ImportError:  # pragma: no cover
 # CONFIG
 # ==========================================================
 
-OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
-VALIDATOR_MODEL = "qwen3:8b"
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_URL = os.getenv("OLLAMA_URL", f"{OLLAMA_HOST}/api/chat")
+VALIDATOR_MODEL = os.getenv("SOC_LLM_MODEL", os.getenv("VALIDATOR_MODEL", "qwen35-uncensored:latest"))
+LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 VALIDATOR_TIMEOUT = 120
 VALIDATOR_KEEP_ALIVE = "30m"
 # Çıktı ~55-80 token; 17 tok/s üretim hızında kısa tutmak doğrudan ~2-3 sn kazandırır.
-VALIDATOR_NUM_PREDICT = 120
+VALIDATOR_NUM_PREDICT = 64
 # ÖNEMLİ: Validator, MITRE agent ve Action agent AYNI num_ctx'i kullanmalı.
 # Farklı num_ctx Ollama'nın modeli her çağrıda yeniden yüklemesine yol açar (~4 sn).
 VALIDATOR_NUM_CTX = 3072
 
 # Hızlı yol: HTTP isteğinde deterministik exploit imzası (SQLi / XSS / Path
-# Traversal / Command Injection) varsa LLM'e sormadan "Malicious" verilir.
-# Bu imzalar regex ile kanıtlanmış somut payload'lardır; LLM zaten bu durumda
-# her seferinde %100 "Malicious" diyor ve ~18 sn harcıyordu.
+# Traversal / Command Injection) veya kesin çok-sinyalli davranış kuralı varsa
+# LLM'e sormadan "Malicious" verilir.
 VALIDATOR_SIGNATURE_FAST_PATH = True
+VALIDATOR_BEHAVIOR_FAST_PATH = os.getenv("VALIDATOR_BEHAVIOR_FAST_PATH", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+)
 
 # Qwen3 düşünme modunu kapatır (ollama run --think=false eşdeğeri).
 VALIDATOR_DISABLE_THINKING = True
 
 # Prompt'a giren ham HTTP isteği için karakter sınırı.
 HTTP_PROMPT_MAX_CHARS = 3500
-HTTP_SLIM_MAX_CHARS = 600
+HTTP_SLIM_MAX_CHARS = 400
 
 VERDICTS = (
     "Benign",
@@ -74,17 +82,16 @@ _VERDICT_LOOKUP = {
 # Skeptical prompt may produce this wording; it is a Benign outcome.
 _VERDICT_LOOKUP["false_positive"] = "Benign"
 
-SYSTEM_PROMPT = """Senior SOC analyst validating raw network/HTTP telemetry. Separate normal traffic (mDNS, SSDP, routine browsing, single normal TCP flows) from attacks.
+SYSTEM_PROMPT = """SOC analyst validating network/HTTP/DNS telemetry. Separate routine traffic (mDNS, SSDP, normal browsing/TLS) from attacks.
 
 Rules:
-1. Inspect `http_evidence` (including URL-encoded payloads) carefully. Failed responses (401/403/404/500) on an exploit or probing attempt are STILL Malicious.
-2. Flag Malicious/Suspicious on rapid sequential requests (ID/path enumeration, credential brute force), port scans, floods, or sensitive data exfiltration.
-3. Flag Benign/Likely Benign only when traffic is routine discovery or normal without attack/scan/flood signals.
-4. `malicious_indicators`: copy up to 2 literal substrings from the evidence; never invent indicators.
+- Failed responses (401/403/404/500) on exploits/probes are STILL Malicious.
+- Flag Malicious/Suspicious on enumeration, brute force, port scans, floods, C2 beacons, DGA/DNS tunneling, or exfiltration.
+- `ind`: copy up to 2 literal substrings from evidence.
 
 Verdicts: Benign | Likely Benign | Suspicious | Malicious
 Return ONLY JSON:
-{"verdict":"...","confidence":0-100,"benign_explanation":"<=8 words or empty if Malicious","malicious_indicators":["<=2 literal items"],"reasoning":"<=15 words","recommended_next_step":"<=8 words"}"""
+{"v":"...","c":0-100,"ind":["<=2"],"r":"<=12 words"}"""
 
 
 # ==========================================================
@@ -94,6 +101,10 @@ Return ONLY JSON:
 PROTOCOL_NAMES = {
     6: "TCP",
     17: "UDP",
+    1: "ICMP",
+    "tcp": "TCP",
+    "udp": "UDP",
+    "icmp": "ICMP",
 }
 
 
@@ -154,10 +165,18 @@ def _scope(properties):
     return "external"
 
 
+def _normalize_protocol(value):
+    ival = _to_int(value)
+    if ival is not None:
+        return ival
+    sval = str(value or "").strip().lower()
+    return {"tcp": 6, "udp": 17, "icmp": 1}.get(sval, sval or None)
+
+
 def build_network_facts(flow_info):
     flow_info = flow_info or {}
 
-    protocol = _to_int(flow_info.get("protocol"))
+    protocol = _normalize_protocol(flow_info.get("protocol"))
     src_props = describe_ip(flow_info.get("src_ip"))
     dst_props = describe_ip(flow_info.get("dst_ip"))
 
@@ -229,12 +248,26 @@ def _compact_http(http_evidence):
     return _compact(http_evidence, HTTP_PROMPT_MAX_CHARS)
 
 
+def _compact_dns(dns_evidence):
+    if not isinstance(dns_evidence, dict) or not dns_evidence:
+        return None
+    return {
+        "query": str(dns_evidence.get("query") or "")[:255],
+        "qtype_name": dns_evidence.get("qtype_name"),
+        "rcode_name": dns_evidence.get("rcode_name"),
+        "dns_label": dns_evidence.get("dns_label") or dns_evidence.get("label"),
+        "dns_confidence": dns_evidence.get("dns_confidence") or dns_evidence.get("confidence"),
+    }
+
+
 def build_validation_context(
         flow_info,
         behavioral_findings=None,
         http_evidence=None,
         activity=None,
         packet_count=None,
+        flow_telemetry=None,
+        dns_evidence=None,
         **_ignored,
 ):
     """
@@ -257,7 +290,7 @@ def build_validation_context(
             }
         )
 
-    return {
+    ctx = {
         "blind": True,
         "flow": {
             "src_ip": flow_info.get("src_ip"),
@@ -273,6 +306,12 @@ def build_validation_context(
         "behavioral_findings": behaviors,
         "http_evidence": _compact_http(http_evidence),
     }
+    if isinstance(flow_telemetry, dict) and flow_telemetry:
+        ctx["flow_telemetry"] = flow_telemetry
+    compact_dns = _compact_dns(dns_evidence)
+    if compact_dns is not None:
+        ctx["dns_evidence"] = compact_dns
+    return ctx
 
 
 def context_from_alert(metadata):
@@ -306,23 +345,59 @@ def context_from_alert(metadata):
         http_evidence=metadata.get("http_evidence"),
         activity=metadata.get("source_activity"),
         packet_count=metadata.get("packet_count"),
+        flow_telemetry=metadata.get("flow_telemetry"),
+        dns_evidence=metadata.get("dns_evidence"),
     )
 
 
 # ==========================================================
-# OLLAMA
+# OLLAMA / OPENAI-COMPATIBLE LLM CLIENT
 # ==========================================================
 
+def _is_openai_compatible_endpoint():
+    return OLLAMA_URL.rstrip("/").endswith("/chat/completions") or (
+        bool(LLM_API_KEY) and "/v1/" in OLLAMA_URL
+    )
+
+
 def _post_chat(payload):
+    if urllib.parse.urlparse(OLLAMA_URL).scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported OLLAMA_URL scheme: {OLLAMA_URL!r}")
+    headers = {"Content-Type": "application/json"}
+    body = payload
+
+    if _is_openai_compatible_endpoint():
+        if LLM_API_KEY:
+            headers["Authorization"] = f"Bearer {LLM_API_KEY}"
+        options = payload.get("options") or {}
+        openai_body = {
+            "model": payload.get("model", VALIDATOR_MODEL),
+            "messages": payload.get("messages", []),
+            "temperature": options.get("temperature", 0),
+            "max_tokens": options.get("num_predict", VALIDATOR_NUM_PREDICT),
+        }
+        if payload.get("format") == "json":
+            openai_body["response_format"] = {"type": "json_object"}
+        body = openai_body
+
     request = urllib.request.Request(
         OLLAMA_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        data=json.dumps(body).encode("utf-8"),
+        headers=headers,
         method="POST",
     )
 
     with urllib.request.urlopen(request, timeout=VALIDATOR_TIMEOUT) as response:
-        return json.loads(response.read().decode("utf-8"))
+        raw = json.loads(response.read().decode("utf-8"))
+
+    if isinstance(raw, dict) and "choices" in raw and "message" not in raw:
+        choices = raw.get("choices") or []
+        msg = (choices[0].get("message") or {}) if choices else {}
+        return {
+            "message": {"content": msg.get("content", "")},
+            "model": raw.get("model", VALIDATOR_MODEL),
+        }
+    return raw
 
 
 def _chat(messages, num_predict=VALIDATOR_NUM_PREDICT, json_format=True):
@@ -443,10 +518,12 @@ def _slim_findings_for_prompt(findings):
         ev = entry.get("evidence")
         if isinstance(ev, dict):
             ev_copy = dict(ev)
-            for list_key in ("recent_requests", "observed_queries", "scanned_ports"):
+            for list_key in ("recent_requests", "observed_queries", "scanned_ports", "recent_attempts", "probed_paths"):
                 val = ev_copy.get(list_key)
-                if isinstance(val, list) and len(val) > 5:
-                    ev_copy[list_key] = val[-5:] if list_key != "scanned_ports" else val[:8]
+                if isinstance(val, list):
+                    cap = 8 if list_key == "scanned_ports" else 5
+                    if len(val) > cap:
+                        ev_copy[list_key] = val[:cap] if list_key == "scanned_ports" else val[-cap:]
             entry["evidence"] = ev_copy
         slim_list.append(entry)
     return slim_list
@@ -456,18 +533,18 @@ def _slim_telemetry_for_prompt(telemetry):
     if not isinstance(telemetry, dict):
         return telemetry
     t = dict(telemetry)
-    t.pop("tcp_packets", None)
+    for drop_key in ("tcp_packets", "avg_packet_size", "bytes_per_second", "fwd_payload_bytes", "bwd_payload_bytes"):
+        t.pop(drop_key, None)
     flags = t.get("tcp_flags")
     if isinstance(flags, dict):
         t["tcp_flags"] = {k: v for k, v in flags.items() if v}
-    return t
+    return {k: v for k, v in t.items() if v not in (None, "", 0, 0.0, {}, [])}
 
 
 def _slim_context_for_prompt(context):
     """
     LLM'e giden kanıtı küçültür (kayıtlı bağlam DEĞİŞMEZ, sadece prompt kopyası).
-    Gereksiz tekrarlar (IP boolean özellikleri, `src_port`, `dst_port_service`,
-    `# server_responses:` öneki, sıfır TCP bayrakları, uzun tekrarlayan gövde) atılır.
+    Gereksiz tekrarlar ve sıfır/boş alanlar atılır.
     """
     if not isinstance(context, dict):
         return context
@@ -475,7 +552,15 @@ def _slim_context_for_prompt(context):
     slim = {}
 
     facts = dict(context.get("network_facts") or {})
-    for key in ("src_ip_properties", "dst_ip_properties", "src_port", "dst_port_service"):
+    for key in (
+        "src_ip_properties",
+        "dst_ip_properties",
+        "src_port",
+        "dst_port_service",
+        "src_port_service",
+        "src_scope",
+        "dst_scope",
+    ):
         facts.pop(key, None)
     slim["network"] = facts
 
@@ -490,25 +575,37 @@ def _slim_context_for_prompt(context):
     if activity:
         slim["source_activity"] = activity
 
-    if context.get("behavioral_findings"):
-        slim["behavioral_findings"] = _slim_findings_for_prompt(
-            context["behavioral_findings"]
-        )
+    findings = context.get("behavioral_findings") or []
+    if findings:
+        slim["behavioral_findings"] = _slim_findings_for_prompt(findings)
 
     if isinstance(http, dict) and http:
         decoded_raw = http.get("decoded_raw_request") or http.get("raw_request")
-        cleaned_req = _strip_server_comment_prefix(decoded_raw)
-        slim["http_evidence"] = {
-            "request": cleaned_req[:HTTP_SLIM_MAX_CHARS],
-            "encoded_query": http.get("query"),
+        cleaned_req = _strip_server_comment_prefix(decoded_raw)[:HTTP_SLIM_MAX_CHARS]
+        query = http.get("query")
+        http_slim = {
+            "request": cleaned_req,
             "response_summary": http.get("response_summary"),
             "request_count": http.get("request_count"),
         }
+        if query and str(query) not in cleaned_req:
+            http_slim["encoded_query"] = query
+        slim["http_evidence"] = http_slim
     elif http:
         slim["http_evidence"] = http
 
     if context.get("flow_telemetry"):
         slim["flow_telemetry"] = _slim_telemetry_for_prompt(context["flow_telemetry"])
+
+    behavior_names = {
+        str(b.get("behavior") or "")
+        for b in findings
+        if isinstance(b, dict)
+    }
+    if context.get("dns_evidence") and not (
+        {"dga_domain_generation", "dns_tunneling_exfiltration"} & behavior_names
+    ):
+        slim["dns_evidence"] = _compact_dns(context["dns_evidence"])
 
     def _drop_empty(value):
         if isinstance(value, dict):
@@ -608,6 +705,100 @@ def _signature_fast_path(context, started):
     return None
 
 
+def _behavioral_fast_path(context, started):
+    """Çok-sinyalli tartışmasız davranış kurallarında (tarama, brute force, flood, exfil, yüksek güvenli DGA/tunnel) LLM atlar."""
+    if not VALIDATOR_BEHAVIOR_FAST_PATH or not isinstance(context, dict):
+        return None
+
+    for item in context.get("behavioral_findings") or []:
+        if not isinstance(item, dict):
+            continue
+        behavior = str(item.get("behavior") or "")
+        ev = item.get("evidence") or {}
+        if not isinstance(ev, dict):
+            ev = {}
+
+        matched = None
+        if behavior == "multi_port_service_scan" and _to_int(ev.get("unique_dst_ports"), 0) >= 5:
+            ports = (ev.get("scanned_ports") or [])[:6]
+            matched = (
+                0.94,
+                [f"target={ev.get('target_ip')}", f"ports={ports}"],
+                f"Multi-port TCP sweep across {ev.get('unique_dst_ports')} destination ports.",
+                "Block scanning source IP and audit exposed ports.",
+            )
+        elif behavior == "http_credential_brute_force" and _to_int(ev.get("attempt_count"), 0) >= 3:
+            matched = (
+                0.94,
+                [str(ev.get("endpoint") or "/login"), f"attempts={ev.get('attempt_count')}"],
+                f"Repeated failed authentication burst ({ev.get('attempt_count')} attempts).",
+                "Block source IP and rate-limit authentication endpoint.",
+            )
+        elif behavior == "sensitive_directory_bruteforce" and _to_int(ev.get("probed_paths_count"), 0) >= 3:
+            matched = (
+                0.93,
+                [str(p) for p in (ev.get("probed_paths") or [])[:2]],
+                f"Sequential probing across {ev.get('probed_paths_count')} sensitive paths.",
+                "Block probing IP and harden sensitive paths.",
+            )
+        elif behavior == "http_application_flood" and _to_int(ev.get("burst_request_count"), 0) >= 12:
+            matched = (
+                0.92,
+                [str(ev.get("endpoint") or "/"), f"burst={ev.get('burst_request_count')}"],
+                f"High-rate HTTP request flood ({ev.get('burst_request_count')} hits) on single endpoint.",
+                "Rate-limit or block flooding source IP.",
+            )
+        elif (
+            behavior == "asymmetric_data_exfiltration"
+            and _to_int(ev.get("orig_bytes"), 0) >= 250_000
+            and float(ev.get("bytes_ratio") or 0.0) >= 15.0
+        ):
+            matched = (
+                0.95,
+                [f"orig_bytes={ev.get('orig_bytes')}", f"ratio={ev.get('bytes_ratio')}"],
+                f"Large asymmetric outbound transfer ({ev.get('orig_bytes')} bytes, ratio {ev.get('bytes_ratio')}x).",
+                "Block destination/source flow and investigate data exfiltration.",
+            )
+        elif (
+            behavior == "dga_domain_generation"
+            and float(ev.get("dns_confidence") or 0.0) >= 0.95
+            and str(ev.get("rcode_name") or "").upper() == "NXDOMAIN"
+        ):
+            dns_conf = min(0.97, float(ev.get("dns_confidence") or 0.95))
+            matched = (
+                dns_conf,
+                [str(ev.get("query") or ""), "DGA_Botnet/NXDOMAIN"],
+                "High-entropy DGA domain query with NXDOMAIN pattern confirms botnet C2.",
+                "Isolate internal host and block DGA resolver traffic.",
+            )
+        elif behavior == "dns_tunneling_exfiltration" and float(ev.get("dns_confidence") or 0.0) >= 0.95:
+            dns_conf = min(0.97, float(ev.get("dns_confidence") or 0.95))
+            matched = (
+                dns_conf,
+                [str(ev.get("query") or ""), f"{ev.get('qtype_name', 'TXT')}/DNS_Tunneling_Exfil"],
+                "High-entropy multi-label DNS tunneling query indicates covert exfiltration.",
+                "Block tunneling domain and isolate source host.",
+            )
+
+        if matched is not None:
+            conf, indicators, reasoning, next_step = matched
+            return {
+                "model": "deterministic-behavior",
+                "timing": {"seconds": time.perf_counter() - started},
+                "status": "completed",
+                "reason": "behavioral_fast_path",
+                "verdict": "Malicious",
+                "confidence": float(conf),
+                "signature": behavior,
+                "benign_explanation": "",
+                "malicious_indicators": [ind for ind in indicators if ind][:2],
+                "reasoning": reasoning,
+                "recommended_next_step": next_step,
+            }
+
+    return None
+
+
 # ==========================================================
 # PUBLIC API
 # ==========================================================
@@ -651,6 +842,10 @@ def validate_threat(context):
     fast = _signature_fast_path(context, started)
     if fast is not None:
         return _enforce_injection_floor(fast, injection_hits)
+
+    beh_fast = _behavioral_fast_path(context, started)
+    if beh_fast is not None:
+        return _enforce_injection_floor(beh_fast, injection_hits)
 
     result = _validate_with_llm(context, started)
     return _enforce_injection_floor(result, injection_hits)
@@ -703,7 +898,7 @@ def _validate_with_llm(context, started):
             "confidence": 0.0,
         }
 
-    verdict = normalize_verdict(parsed.get("verdict"))
+    verdict = normalize_verdict(parsed.get("v") or parsed.get("verdict"))
 
     if verdict is None:
         return {
@@ -715,21 +910,38 @@ def _validate_with_llm(context, started):
             "parsed": parsed,
         }
 
-    indicators = parsed.get("malicious_indicators") or []
-
+    conf_raw = parsed.get("c") if "c" in parsed else parsed.get("confidence")
+    indicators = parsed.get("ind") if "ind" in parsed else parsed.get("malicious_indicators")
+    indicators = indicators or []
     if isinstance(indicators, str):
         indicators = [indicators]
+
+    reasoning = str(parsed.get("r") or parsed.get("reasoning") or "")
+    benign_expl = str(
+        parsed.get("benign_explanation")
+        or (reasoning if verdict in ("Benign", "Likely Benign") else "")
+    )
+    next_step = str(
+        parsed.get("recommended_next_step")
+        or (
+            "Block source IP and inspect related flows."
+            if verdict == "Malicious"
+            else "Monitor source activity."
+            if verdict == "Suspicious"
+            else "No action required."
+        )
+    )
 
     return {
         **base,
         "status": "completed",
         "reason": "validated",
         "verdict": verdict,
-        "confidence": _normalize_confidence(parsed.get("confidence")),
-        "benign_explanation": str(parsed.get("benign_explanation") or ""),
+        "confidence": _normalize_confidence(conf_raw),
+        "benign_explanation": benign_expl,
         "malicious_indicators": [str(item) for item in indicators][:8],
-        "reasoning": str(parsed.get("reasoning") or ""),
-        "recommended_next_step": str(parsed.get("recommended_next_step") or ""),
+        "reasoning": reasoning,
+        "recommended_next_step": next_step,
     }
 
 

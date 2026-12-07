@@ -1,0 +1,80 @@
+{
+  "schema_version": "http_zeek_v2",
+  "sources": {
+    "clean_payloads": 998,
+    "owasp_crs_yaml": 3852,
+    "templated_benign": 3500
+  },
+  "total_samples": 6650,
+  "train_samples": 5320,
+  "test_samples": 1330,
+  "classes": [
+    "benign",
+    "command_injection",
+    "path_traversal",
+    "sql_injection",
+    "ssrf",
+    "ssti_rce",
+    "web_attack",
+    "xss"
+  ],
+  "train_seconds": 1.55,
+  "holdout_accuracy": 0.9526,
+  "holdout_macro_f1": 0.9388,
+  "benign_fpr": 0.0,
+  "single_row_latency_ms": 0.327,
+  "per_class": {
+    "benign": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 471
+    },
+    "command_injection": {
+      "precision": 0.956,
+      "recall": 0.8539,
+      "f1": 0.9021,
+      "support": 178
+    },
+    "path_traversal": {
+      "precision": 0.9167,
+      "recall": 0.88,
+      "f1": 0.898,
+      "support": 50
+    },
+    "sql_injection": {
+      "precision": 0.854,
+      "recall": 0.9554,
+      "f1": 0.9019,
+      "support": 202
+    },
+    "ssrf": {
+      "precision": 1.0,
+      "recall": 0.9444,
+      "f1": 0.9714,
+      "support": 36
+    },
+    "ssti_rce": {
+      "precision": 0.9423,
+      "recall": 0.9684,
+      "f1": 0.9552,
+      "support": 253
+    },
+    "web_attack": {
+      "precision": 1.0,
+      "recall": 0.8806,
+      "f1": 0.9365,
+      "support": 67
+    },
+    "xss": {
+      "precision": 0.9452,
+      "recall": 0.9452,
+      "f1": 0.9452,
+      "support": 73
+    }
+  },
+  "runtime_smoke_check": {
+    "benign_label": "benign",
+    "sqli_label": "sql_injection"
+  }
+}

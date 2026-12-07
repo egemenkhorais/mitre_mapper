@@ -3,7 +3,7 @@ soc_store.py
 
 live_soc.py'nin alerts/ klasörüne yazdığı <karar>_<etiket>_..._.json
 dosyalarını okuyup UI'ların kullanacağı normalize kayıtlara çevirir.
-Hem soc_api.py (web dashboard) hem soc_gui.py (Tkinter) bunu kullanır.
+soc_api.py (web dashboard) bunu kullanır.
 
 Veri kaynağı = gerçek metadata dosyaları. Mock/seed veri yoktur.
 """

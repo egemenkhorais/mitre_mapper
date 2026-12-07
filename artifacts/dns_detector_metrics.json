@@ -1,0 +1,51 @@
+{
+  "schema_version": "dns_zeek_v2",
+  "total_samples": 110000,
+  "train_samples": 88000,
+  "test_samples": 22000,
+  "base_domain_overlap_train_test": 0,
+  "classes": [
+    "Benign",
+    "DGA_Botnet",
+    "DNS_Tunneling_Exfil"
+  ],
+  "features": [
+    "fqdn_len",
+    "subdomain_len",
+    "label_count",
+    "max_label_len",
+    "shannon_entropy",
+    "subdomain_entropy",
+    "digit_ratio",
+    "consonant_ratio",
+    "hyphen_underscore_ratio",
+    "hex_char_ratio",
+    "is_uncommon_qtype",
+    "nxdomain_ratio_60s"
+  ],
+  "train_seconds": 0.61,
+  "holdout_accuracy": 0.9967,
+  "holdout_macro_f1": 0.9957,
+  "benign_fpr": 0.0003,
+  "single_row_latency_ms": 0.086,
+  "per_class": {
+    "Benign": {
+      "precision": 1.0,
+      "recall": 0.9997,
+      "f1": 0.9998,
+      "support": 9000
+    },
+    "DGA_Botnet": {
+      "precision": 1.0,
+      "recall": 0.9923,
+      "f1": 0.9962,
+      "support": 9000
+    },
+    "DNS_Tunneling_Exfil": {
+      "precision": 0.9823,
+      "recall": 1.0,
+      "f1": 0.9911,
+      "support": 4000
+    }
+  }
+}

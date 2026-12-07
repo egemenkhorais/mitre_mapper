@@ -42,7 +42,6 @@ import argparse
 import http.client
 import random
 import socket
-import sys
 import time
 import urllib.parse
 

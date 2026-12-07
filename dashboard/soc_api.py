@@ -32,9 +32,10 @@ for _sub in (PROJECT_ROOT, PROJECT_ROOT / "core", DASHBOARD_DIR):
     if str(_sub) not in sys.path:
         sys.path.insert(0, str(_sub))
 
-from soc_store import AlertStore, BASE_DIR, DEFAULT_ALERTS_DIR, DEFAULT_ATTACK_JSON
+from soc_store import AlertStore, DEFAULT_ALERTS_DIR, DEFAULT_ATTACK_JSON
 
 from threat_validator import (
+    VALIDATOR_MODEL,
     context_from_alert,
     validate_threat,
     is_attack_verdict,
@@ -49,7 +50,19 @@ store = None  # main() içinde oluşturulur
 
 # --- Erişim kontrolü sabitleri ---
 _LOOPBACK_ADDRS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
-_LOCAL_ORIGIN_PREFIXES = ("http://127.0.0.1", "http://localhost", "http://[::1]")
+MAX_POST_BODY_BYTES = 1_048_576
+_LOCAL_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_local_origin(origin: str) -> bool:
+    """Validate Origin header via parsed hostname instead of substring prefix."""
+    if not origin:
+        return False
+    try:
+        parsed = urlparse(origin)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in _LOCAL_ORIGIN_HOSTS
 _MANAGEMENT_PREFIXES = (
     "/api/alerts",
     "/api/stats",
@@ -152,9 +165,14 @@ def locate_metadata_file(alert_id, raw):
 
     candidates.append(Path(store.alerts_dir) / f"{alert_id}.json")
 
+    alerts_root = Path(store.alerts_dir).resolve()
     for candidate in candidates:
-        if candidate.exists():
-            return candidate
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved.parent == alerts_root and resolved.is_file():
+            return resolved
 
     return None
 
@@ -343,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        return origin.startswith(_LOCAL_ORIGIN_PREFIXES)
+        return _is_local_origin(origin)
 
     def _is_authorized(self):
         if self.client_address[0] in _LOOPBACK_ADDRS:
@@ -375,11 +393,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_cors_headers(self):
         origin = self.headers.get("Origin") or ""
-        if origin.startswith(_LOCAL_ORIGIN_PREFIXES):
+        if _is_local_origin(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-SOC-Token, Authorization")
+
+    def _send_security_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -391,6 +414,7 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
         self._send_cors_headers()
+        self._send_security_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -405,6 +429,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self._send_cors_headers()
+        self._send_security_headers()
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -416,7 +441,17 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
 
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._send_json({"error": "invalid_content_length"}, 400)
+            return
+        if length < 0:
+            self._send_json({"error": "invalid_content_length"}, 400)
+            return
+        if length > MAX_POST_BODY_BYTES:
+            self._send_json({"error": "payload_too_large", "max_bytes": MAX_POST_BODY_BYTES}, 413)
+            return
         if length:
             self.rfile.read(length)  # gövde kullanılmıyor
 
@@ -476,8 +511,8 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = action_respond(alert_id, force=force)
             else:
                 status, payload = 404, {"error": "unknown action"}
-        except Exception as exc:
-            status, payload = 500, {"error": type(exc).__name__, "message": str(exc)}
+        except Exception:
+            status, payload = 500, {"error": "internal_error", "message": "Request processing failed."}
         finally:
             lock.release()
 
@@ -499,9 +534,23 @@ class Handler(BaseHTTPRequestHandler):
         store.refresh()
 
         if path == "/api/health":
+            redis_ok = False
+            try:
+                import redis
+                r_client = redis.Redis.from_url(
+                    os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0"),
+                    decode_responses=True,
+                    socket_connect_timeout=0.5,
+                    socket_timeout=0.5,
+                )
+                redis_ok = bool(r_client.ping())
+            except Exception:
+                redis_ok = False
             self._send_json(
                 {
                     "ok": True,
+                    "llm_model": VALIDATOR_MODEL,
+                    "redis_connected": redis_ok,
                     "alerts_dir": str(store.alerts_dir),
                     "alerts_dir_exists": store.alerts_dir.exists(),
                     "catalog_source": store.catalog.source,
@@ -589,7 +638,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------
     def _stream(self):
-        """Server-Sent Events: yeni/güncellenen alert'leri anında iletir."""
+        """Server-Sent Events: Redis Pub/Sub varsa anında, yoksa 1s fallback ile iletir."""
         self.send_response(200)
         self._send_cors_headers()
         self.send_header("Content-Type", "text/event-stream")
@@ -597,12 +646,38 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.end_headers()
 
+        pubsub = None
+        redis_conn = None
+        try:
+            import redis
+            from core.event_bus import CHANNEL_ALERTS_PUBSUB
+
+            redis_conn = redis.Redis.from_url(
+                os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0"),
+                decode_responses=True,
+                socket_connect_timeout=0.5,
+                socket_timeout=1.0,
+            )
+            redis_conn.ping()
+            pubsub = redis_conn.pubsub()
+            pubsub.subscribe(CHANNEL_ALERTS_PUBSUB)
+        except Exception:
+            pubsub = None
+
         last_seq = store.max_seq()
         last_beat = time.time()
 
         try:
             while True:
-                store.refresh()
+                triggered_by_redis = False
+                if pubsub is not None:
+                    try:
+                        msg = pubsub.get_message(ignore_subscribe_messages=True, timeout=0.5)
+                        triggered_by_redis = bool(msg and msg.get("data"))
+                    except Exception:
+                        pubsub = None
+
+                store.refresh(force=triggered_by_redis)
                 fresh = store.alerts_since(last_seq)
 
                 for alert in fresh:
@@ -618,9 +693,21 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     last_beat = time.time()
 
-                time.sleep(1.0)
+                if pubsub is None:
+                    time.sleep(1.0)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+        finally:
+            if pubsub is not None:
+                try:
+                    pubsub.close()
+                except Exception:
+                    pass
+            if redis_conn is not None:
+                try:
+                    redis_conn.close()
+                except Exception:
+                    pass
 
 
 def _get_local_lan_ips():

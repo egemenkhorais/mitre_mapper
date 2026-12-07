@@ -1,0 +1,71 @@
+{
+  "schema_version": "zeek_v2",
+  "train_rows": 90548,
+  "test_rows": 22644,
+  "num_features": 24,
+  "num_classes": 8,
+  "train_seconds": 4.51,
+  "holdout_accuracy": 0.9951,
+  "holdout_balanced_accuracy": 0.9841,
+  "holdout_macro_f1": 0.98,
+  "real_only_test_macro_f1": 0.9034,
+  "local_benign_total": 26,
+  "local_benign_false_positives": 0,
+  "local_benign_fpr": 0.0,
+  "single_row_latency_ms": 0.59,
+  "per_class": {
+    "Benign": {
+      "precision": 0.9963,
+      "recall": 0.9984,
+      "f1": 0.9974,
+      "support": 7000
+    },
+    "Brute_Force": {
+      "precision": 0.9998,
+      "recall": 1.0,
+      "f1": 0.9999,
+      "support": 5000
+    },
+    "C2_Beaconing": {
+      "precision": 0.9997,
+      "recall": 0.9916,
+      "f1": 0.9956,
+      "support": 2992
+    },
+    "DoS_DDoS": {
+      "precision": 0.999,
+      "recall": 1.0,
+      "f1": 0.9995,
+      "support": 974
+    },
+    "Exfiltration": {
+      "precision": 0.9887,
+      "recall": 0.961,
+      "f1": 0.9746,
+      "support": 1000
+    },
+    "Lateral_Movement": {
+      "precision": 0.9385,
+      "recall": 0.936,
+      "f1": 0.9372,
+      "support": 375
+    },
+    "Reconnaissance": {
+      "precision": 0.9978,
+      "recall": 0.9986,
+      "f1": 0.9982,
+      "support": 5000
+    },
+    "Web_Exploitation": {
+      "precision": 0.8925,
+      "recall": 0.9868,
+      "f1": 0.9373,
+      "support": 303
+    }
+  },
+  "quality_gates": {
+    "macro_f1_ge_0_90": true,
+    "local_benign_fpr_lt_0_01": true,
+    "latency_lt_5ms": true
+  }
+}
