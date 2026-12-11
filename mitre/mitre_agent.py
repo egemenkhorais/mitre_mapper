@@ -146,24 +146,46 @@ def analyze_mitre(attack_label, confidence, behavioral_findings, host_state=None
         "behavioral_findings": behavioral_findings,
     }
 
-    # Stage 2: one local Qwen call
+    # Stage 2: configured LLM call (graceful fallback when LLM_ENABLED=false)
     started = time.perf_counter()
-    body = _post_generate(
-        {
-            "model": MODEL_NAME,
-            "prompt": _build_prompt(evidence, candidates),
-            "stream": False,
-            "think": False,
-            "format": "json",
-            "keep_alive": "30m",
-            # num_ctx Validator/Action ile AYNI olmalı (3072); farklı olursa Ollama
-            # modeli her geçişte yeniden yükler (ölçülen load_duration ≈ 3.9 sn).
-            "options": {"temperature": 0, "num_predict": 160, "num_ctx": 3072},
-        }
-    )
-    qwen_seconds = time.perf_counter() - started
+    llm_disabled = os.getenv("LLM_ENABLED", "true").strip().lower() in ("0", "false", "no", "off")
+    prompt_text = _build_prompt(evidence, candidates)
+    body: dict = {}
 
-    result = _parse_json(body.get("response", ""))
+    if llm_disabled:
+        result = {
+            "techniques": [
+                {"id": c["id"], "confidence": 0.75, "reason": "Top local RAG candidate (LLM_ENABLED=false)"}
+                for c in candidates[:1]
+            ]
+        }
+    elif os.getenv("LLM_BASE_URL") or os.getenv("LLM_PROVIDER", "ollama").strip().lower() != "ollama":
+        from services.llm_client import chat_completion
+
+        res = chat_completion(
+            [{"role": "user", "content": prompt_text}],
+            max_tokens=160,
+            json_mode=True,
+        )
+        result = _parse_json(res.get("content", "")) if res.get("status") == "ok" else {
+            "techniques": [{"id": c["id"], "confidence": 0.70, "reason": "RAG fallback (LLM unavailable)"} for c in candidates[:1]]
+        }
+    else:
+        body = _post_generate(
+            {
+                "model": MODEL_NAME,
+                "prompt": prompt_text,
+                "stream": False,
+                "think": False,
+                "format": "json",
+                "keep_alive": "30m",
+                # num_ctx Validator/Action ile AYNI olmalı (3072); farklı olursa Ollama
+                # modeli her geçişte yeniden yükler (ölçülen load_duration ≈ 3.9 sn).
+                "options": {"temperature": 0, "num_predict": 160, "num_ctx": 3072},
+            }
+        )
+        result = _parse_json(body.get("response", ""))
+    qwen_seconds = time.perf_counter() - started
 
     # Guard: Qwen may only pick from the supplied candidates.
     valid, rejected = [], []

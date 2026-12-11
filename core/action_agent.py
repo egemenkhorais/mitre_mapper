@@ -296,6 +296,14 @@ def _parse_json(text: str):
 
 
 def _chat_agent(messages):
+    if os.getenv("LLM_BASE_URL") or os.getenv("LLM_PROVIDER", "ollama").strip().lower() != "ollama":
+        from services.llm_client import chat_completion
+
+        res = chat_completion(messages, max_tokens=AGENT_NUM_PREDICT, json_mode=True)
+        if res.get("status") != "ok":
+            raise RuntimeError(res.get("error") or res.get("reason") or "llm_unavailable")
+        return {"message": {"content": res.get("content", "")}}
+
     payload = {
         "model": AGENT_MODEL,
         "messages": messages,
@@ -501,8 +509,10 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
             for b in behavioral_findings
         )
     )
+    llm_disabled = os.getenv("LLM_ENABLED", "true").strip().lower() in ("0", "false", "no", "off")
     use_playbook = bool(
-        ACTION_PLANNER_MODE == "deterministic"
+        llm_disabled
+        or ACTION_PLANNER_MODE == "deterministic"
         or (
             ACTION_PLANNER_MODE == "hybrid"
             and (

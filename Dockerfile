@@ -1,5 +1,5 @@
 # ============================================================================
-# Stage 1: Builder (Bağımlılıkların derlenmesi ve wheel/venv hazırlanması)
+# Stage 1: Builder (Compile wheels & slim venv from requirements-prod.txt)
 # ============================================================================
 FROM python:3.11-slim-bookworm AS builder
 
@@ -19,59 +19,59 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-COPY requirements.txt .
+COPY requirements-prod.txt .
 RUN pip install --upgrade pip && \
-    pip install -r requirements.txt
+    pip install -r requirements-prod.txt
 
 # ============================================================================
-# Stage 2: Production Runtime (libgomp1 / OpenMP + tshark + FastAPI / SOC API)
+# Stage 2: Production Runtime (1.0 vCPU / 2.0 GiB RAM Consumption Plan)
 # ============================================================================
 FROM python:3.11-slim-bookworm AS runtime
 
-LABEL maintainer="MITRE SOC Mapper MLOps" \
-      description="Hybrid Layer1 XGBoost + Layer2 TF-IDF + Async Ollama MITRE SOC Engine"
+LABEL maintainer="MITRE SOC Mapper" \
+      org.opencontainers.image.title="mitre-mapper" \
+      description="Low-cost PCAP Threat & MITRE ATT&CK Web Demo"
 
-# macOS Apple Silicon (M1/M2/M3/M4) üzerinde yaşanan `libxgboost.dylib` / `libomp`
-# hatasının Linux konteyner karşılığı `libgomp1` (GNU OpenMP) kütüphanesidir.
-# `tshark` ve `libpcap0.8` ise canlı paket/PCAP analizi için kurulur.
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
-    OMP_NUM_THREADS=4 \
-    OLLAMA_HOST="http://host.docker.internal:11434"
+    OMP_NUM_THREADS=1 \
+    APP_ENV=production
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgomp1 \
     tshark \
     libpcap0.8 \
-    iproute2 \
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Builder aşamasından hazır sanal ortamı kopyala
 COPY --from=builder /opt/venv /opt/venv
 
 WORKDIR /app
 
-# Uygulama kodlarını ve model artefaktlarını kopyala
-COPY . /app
+COPY app ./app
+COPY core ./core
+COPY services ./services
+COPY dashboard ./dashboard
+COPY demo_cache ./demo_cache
+COPY mitre ./mitre
+COPY models ./models
+COPY artifacts ./artifacts
+COPY .env.example ./.env.example
 
-# Çalışma zamanı dizinlerini hazırla ve başlangıçta libxgboost + libgomp1 doğrulaması yap
 RUN groupadd --system appuser && \
     useradd --system --gid appuser --home /app appuser && \
-    mkdir -p /app/alerts /app/mlruns /app/cache /app/logs && \
-    chown -R appuser:appuser /app/alerts /app/mlruns /app/cache /app/logs && \
-    python -c "import xgboost, joblib; print('XGBoost + OpenMP (libgomp1) verified:', xgboost.__version__)"
+    mkdir -p /app/alerts /app/cache /app/logs && \
+    chown -R appuser:appuser /app/alerts /app/cache /app/logs && \
+    python -c "import xgboost, scapy, fastapi; print('Production runtime verified:', xgboost.__version__)"
 
 USER appuser
 
-EXPOSE 8000 8765
+EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8000/api/v1/health || exit 1
+    CMD curl -fsS http://127.0.0.1:8000/healthz || exit 1
 
-# Varsayılan olarak FastAPI Asenkron Hibrit Inference servisini başlatır.
-# (docker-compose üzerinden hem FastAPI:8000 hem SOC Dashboard:8765 çalıştırılabilir)
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

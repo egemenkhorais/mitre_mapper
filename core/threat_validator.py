@@ -381,7 +381,7 @@ def context_from_alert(metadata):
 def _is_azure_endpoint(url: str | None = None, provider: str | None = None) -> bool:
     prov = (provider if provider is not None else os.getenv("LLM_PROVIDER", LLM_PROVIDER)).strip().lower()
     target_url = (url if url is not None else OLLAMA_URL).lower()
-    return prov == "azure" or "azure.com" in target_url or "services.ai.azure.com" in target_url
+    return prov in ("azure", "azure_openai") or "azure.com" in target_url or "services.ai.azure.com" in target_url
 
 
 def _is_openai_compatible_endpoint():
@@ -951,6 +951,52 @@ def _verdict_cache_key(slim_ctx: dict) -> str:
 
 
 def _validate_with_llm(context, started):
+    if os.getenv("LLM_ENABLED", "true").strip().lower() in ("0", "false", "no", "off"):
+        return {
+            "model": os.getenv("LLM_MODEL", VALIDATOR_MODEL),
+            "timing": {"seconds": round(time.perf_counter() - started, 6)},
+            "status": "skipped",
+            "reason": "llm_disabled",
+            "verdict": "Unvalidated",
+            "confidence": 0.0,
+            "benign_explanation": "",
+            "malicious_indicators": [],
+            "reasoning": "LLM validation skipped (LLM_ENABLED=false); ML and deterministic MITRE preserved.",
+            "recommended_next_step": "Review deterministic ML and MITRE findings.",
+        }
+
+    if (
+        os.getenv("LLM_BASE_URL")
+        and OLLAMA_URL == f"{OLLAMA_HOST}/api/chat"
+    ):
+        from services.llm_client import chat_completion
+
+        slim_ctx = _slim_context_for_prompt(context)
+        res = chat_completion(
+            [
+                {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + UNTRUSTED_NOTICE},
+                {"role": "user", "content": "Is this network traffic malicious?\nEvidence:\n" + wrap_untrusted(slim_ctx)},
+            ],
+            max_tokens=VALIDATOR_NUM_PREDICT,
+            json_mode=True,
+        )
+        if res.get("status") == "ok":
+            parsed = _parse_json(res.get("content", ""))
+            if isinstance(parsed, dict) and normalize_verdict(parsed.get("v") or parsed.get("verdict")):
+                verdict = normalize_verdict(parsed.get("v") or parsed.get("verdict"))
+                return {
+                    "model": res.get("model") or VALIDATOR_MODEL,
+                    "timing": {"seconds": round(time.perf_counter() - started, 6)},
+                    "status": "completed",
+                    "reason": "validated",
+                    "verdict": verdict,
+                    "confidence": _normalize_confidence(parsed.get("c") if "c" in parsed else parsed.get("confidence")),
+                    "benign_explanation": "",
+                    "malicious_indicators": list(parsed.get("ind") or [])[:8],
+                    "reasoning": str(parsed.get("r") or parsed.get("reasoning") or ""),
+                    "recommended_next_step": "Review findings.",
+                }
+
     slim_ctx = _slim_context_for_prompt(context)
     cache_ttl = float(os.getenv("VALIDATOR_CACHE_TTL", VALIDATOR_CACHE_TTL))
     cache_key = _verdict_cache_key(slim_ctx) if cache_ttl > 0 else ""

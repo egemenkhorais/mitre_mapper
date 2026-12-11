@@ -45,9 +45,9 @@ ensure_macos_libomp()
 import joblib
 import json
 import numpy as np
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from action_agent import run_action_agent, skipped_action
@@ -72,6 +72,20 @@ from core.event_bus import (
     RedisStreamBus,
     create_event_bus,
 )
+from services.llm_client import LLMConfig
+from services.pcap_analyzer import analyze_pcap_file, run_on_demand_ai_analysis
+from services.security_guards import (
+    RATE_LIMITER,
+    get_client_ip,
+    safe_unlink_temp_pcap,
+    stream_validate_and_save_pcap,
+    verify_demo_access_code,
+    verify_turnstile,
+)
+
+DEMO_CACHE_DIR = BASE_DIR / "demo_cache"
+PCAP_DEMO_HTML = BASE_DIR / "dashboard" / "pcap_demo.html"
+_DEMO_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 from correlation_engine import correlate
 from layer2_runtime import Layer2PayloadClassifier
 from mitre_runner import run_mitre_from_alert, safe_json_value, skipped_mitre
@@ -333,10 +347,13 @@ def _load_models_if_needed() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ALERTS_DIR.mkdir(parents=True, exist_ok=True)
-    _load_models_if_needed()
-    # NumPy / XGBoost JIT ısınması (<10ms ilk çağrı garantisi için)
-    dummy = np.zeros((1, len(EXPECTED_39_FEATURES)), dtype=np.float32)
-    STATE.xgb_model.predict_proba(dummy)
+    try:
+        _load_models_if_needed()
+        if STATE.xgb_model is not None:
+            dummy = np.zeros((1, len(EXPECTED_39_FEATURES)), dtype=np.float32)
+            STATE.xgb_model.predict_proba(dummy)
+    except Exception:
+        pass
     yield
 
 
@@ -544,6 +561,120 @@ def _require_soc_auth(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Invalid or missing SOC_API_TOKEN.")
 
 
+class PcapAiAnalyzeRequest(BaseModel):
+    flows: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+    turnstile_token: str | None = None
+    access_code: str | None = None
+
+
+@app.get("/healthz")
+async def healthz() -> dict[str, str]:
+    """Lightweight liveness/readiness endpoint with zero ML/Redis/LLM overhead."""
+    return {"status": "ok"}
+
+
+@app.get("/", response_class=HTMLResponse)
+async def serve_pcap_demo_ui() -> HTMLResponse:
+    """Serve the zero-cost / on-demand PCAP Web Demo frontend."""
+    if not PCAP_DEMO_HTML.is_file():
+        raise HTTPException(status_code=404, detail="Web demo UI not found.")
+    return HTMLResponse(content=PCAP_DEMO_HTML.read_text(encoding="utf-8"))
+
+
+@app.get("/api/v1/config")
+async def get_public_demo_config() -> dict[str, Any]:
+    cfg = LLMConfig.from_env()
+    try:
+        max_mb = float(os.getenv("MAX_PCAP_SIZE_MB", "20"))
+    except ValueError:
+        max_mb = 20.0
+    return {
+        "app_env": os.getenv("APP_ENV", "local"),
+        "llm_enabled": cfg.enabled,
+        "llm_provider": cfg.provider,
+        "max_pcap_size_mb": max_mb,
+        "max_flows_per_pcap": cfg.max_flows_per_pcap,
+        "turnstile_enabled": os.getenv("TURNSTILE_ENABLED", "false").strip().lower() in ("1", "true", "yes"),
+        "turnstile_site_key": os.getenv("TURNSTILE_SITE_KEY", ""),
+        "access_code_required": bool(os.getenv("DEMO_ACCESS_CODE", "").strip()),
+    }
+
+
+@app.get("/api/v1/demos")
+async def list_static_demos() -> dict[str, Any]:
+    """List pre-computed zero-cost static demo scenarios from demo_cache/."""
+    demos: list[dict[str, Any]] = []
+    if DEMO_CACHE_DIR.is_dir():
+        for path in sorted(DEMO_CACHE_DIR.glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            stats = data.get("stats") or {}
+            demos.append({
+                "id": path.stem,
+                "title": data.get("title") or path.stem,
+                "subtitle": data.get("subtitle") or "",
+                "severity": data.get("severity") or "high",
+                "techniques": stats.get("techniques_detected") or [],
+                "flow_count": stats.get("total_flows") or 0,
+                "anomalous_flows": stats.get("anomalous_flows") or 0,
+            })
+    return {"demos": demos}
+
+
+@app.get("/api/v1/demos/{demo_id}")
+async def get_static_demo(demo_id: str) -> dict[str, Any]:
+    """Return pre-computed demo analysis JSON directly (0 ML CPU / 0 LLM tokens)."""
+    if not _DEMO_ID_RE.fullmatch(demo_id):
+        raise HTTPException(status_code=400, detail="Invalid demo identifier.")
+    cache_root = DEMO_CACHE_DIR.resolve()
+    target = (cache_root / f"{demo_id}.json").resolve()
+    if target.parent != cache_root or not target.is_file():
+        raise HTTPException(status_code=404, detail="Demo scenario not found.")
+    return json.loads(target.read_text(encoding="utf-8"))
+
+
+@app.post("/api/v1/pcap/analyze")
+async def upload_and_analyze_pcap(
+    request: Request,
+    file: UploadFile = File(...),
+    turnstile_token: str | None = Form(default=None),
+    access_code: str | None = Form(default=None),
+) -> dict[str, Any]:
+    """Abuse-hardened PCAP/PCAPNG streaming upload + ML/MITRE analysis (0 LLM tokens)."""
+    supplied_code = access_code or request.headers.get("X-Demo-Access-Code")
+    verify_demo_access_code(supplied_code)
+    client_ip = get_client_ip(request)
+    verify_turnstile(turnstile_token or request.headers.get("X-Turnstile-Token"), client_ip)
+    RATE_LIMITER.check_pcap_limit(client_ip)
+
+    temp_path: Path | None = None
+    try:
+        temp_path, file_size, _ = await stream_validate_and_save_pcap(file)
+        result = await asyncio.to_thread(analyze_pcap_file, temp_path, cleanup=True)
+        result["file_size_bytes"] = file_size
+        return result
+    except HTTPException:
+        raise
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    finally:
+        safe_unlink_temp_pcap(temp_path)
+        await file.close()
+
+
+@app.post("/api/v1/pcap/ai-analyze")
+async def ai_analyze_pcap_flows(request: Request, body: PcapAiAnalyzeRequest) -> dict[str, Any]:
+    """On-demand LLM triage over at most LLM_MAX_FLOWS_PER_PCAP highest-risk flows."""
+    supplied_code = body.access_code or request.headers.get("X-Demo-Access-Code")
+    verify_demo_access_code(supplied_code)
+    client_ip = get_client_ip(request)
+    verify_turnstile(body.turnstile_token or request.headers.get("X-Turnstile-Token"), client_ip)
+    RATE_LIMITER.check_llm_limit(client_ip)
+    return await asyncio.to_thread(run_on_demand_ai_analysis, body.flows)
+
+
 @app.get("/api/v1/health")
 async def health_check() -> dict[str, Any]:
     try:
@@ -640,7 +771,11 @@ async def stream_alerts_sse() -> StreamingResponse:
     return StreamingResponse(
         _event_gen(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

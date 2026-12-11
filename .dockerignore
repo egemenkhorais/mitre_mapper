@@ -1,4 +1,6 @@
-# Sanal ortamlar ve IDE dosyaları
+# VCS, environments & IDE
+.git/
+.github/
 .venv/
 venv/
 env/
@@ -9,8 +11,7 @@ __pycache__/
 *$py.class
 .DS_Store
 
-# Git geçmişi ve çalışma zamanı geçici logları
-.git/
+# Secrets & local runtime state (never bundle into image)
 .env
 .env.*
 logs/
@@ -18,11 +19,17 @@ alerts/*.json
 alerts/*.pcap
 alerts/*.tmp
 mlruns/
+tests/
+notebooks/
+docs/
 
-# Devasa ham veri setleri (eğitilmiş artefaktlar dahil edilir)
-data/NF-UQ-NIDS-v2.csv
-data/raw/
+# Large training datasets & unused 45MB MITRE RAG blob in thin web demo
+data/
+csic2010_processed/
+*.csv
 *.parquet
 *.labeled
 *.pcap
 *.pcapng
+cache/attack_enterprise.json
+mlflow.db

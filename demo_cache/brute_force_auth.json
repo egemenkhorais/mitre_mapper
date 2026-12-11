@@ -1,0 +1,422 @@
+{
+  "analysis_id": "pcap_a16f0c8295",
+  "source": "demo_cache",
+  "stats": {
+    "total_packets": 14,
+    "total_flows": 9,
+    "anomalous_flows": 9,
+    "benign_flows": 0,
+    "processing_ms": 49.05,
+    "tactics_detected": [
+      "Credential Access"
+    ],
+    "techniques_detected": [
+      "T1110.001"
+    ]
+  },
+  "flows": [
+    {
+      "flow_id": "flow_1",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 46000,
+      "dst_port": 80,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 222,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.6578,
+      "risk_score": 40,
+      "severity": "medium",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": {
+        "method": "POST",
+        "uri": "/login",
+        "path": "/login",
+        "query": "",
+        "headers": {
+          "host": "portal.local",
+          "content-length": "29"
+        },
+        "body": "user=admin&pass=PassWord0!",
+        "raw_preview": "POST /login HTTP/1.1\r\nHost: portal.local\r\nContent-Length: 29\r\n\r\nuser=admin&pass=PassWord0!"
+      },
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 40,
+          "confidence": 0.94,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "/login",
+            "attempt_count": 5
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_2",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 46001,
+      "dst_port": 80,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 222,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.6578,
+      "risk_score": 40,
+      "severity": "medium",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": {
+        "method": "POST",
+        "uri": "/login",
+        "path": "/login",
+        "query": "",
+        "headers": {
+          "host": "portal.local",
+          "content-length": "29"
+        },
+        "body": "user=admin&pass=PassWord1!",
+        "raw_preview": "POST /login HTTP/1.1\r\nHost: portal.local\r\nContent-Length: 29\r\n\r\nuser=admin&pass=PassWord1!"
+      },
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 40,
+          "confidence": 0.94,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "/login",
+            "attempt_count": 5
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_3",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 46002,
+      "dst_port": 80,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 222,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.6578,
+      "risk_score": 40,
+      "severity": "medium",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": {
+        "method": "POST",
+        "uri": "/login",
+        "path": "/login",
+        "query": "",
+        "headers": {
+          "host": "portal.local",
+          "content-length": "29"
+        },
+        "body": "user=admin&pass=PassWord2!",
+        "raw_preview": "POST /login HTTP/1.1\r\nHost: portal.local\r\nContent-Length: 29\r\n\r\nuser=admin&pass=PassWord2!"
+      },
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 40,
+          "confidence": 0.94,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "/login",
+            "attempt_count": 5
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_4",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 46003,
+      "dst_port": 80,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 222,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.6578,
+      "risk_score": 40,
+      "severity": "medium",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": {
+        "method": "POST",
+        "uri": "/login",
+        "path": "/login",
+        "query": "",
+        "headers": {
+          "host": "portal.local",
+          "content-length": "29"
+        },
+        "body": "user=admin&pass=PassWord3!",
+        "raw_preview": "POST /login HTTP/1.1\r\nHost: portal.local\r\nContent-Length: 29\r\n\r\nuser=admin&pass=PassWord3!"
+      },
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 40,
+          "confidence": 0.94,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "/login",
+            "attempt_count": 5
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_5",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 46004,
+      "dst_port": 80,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 222,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.6578,
+      "risk_score": 40,
+      "severity": "medium",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": {
+        "method": "POST",
+        "uri": "/login",
+        "path": "/login",
+        "query": "",
+        "headers": {
+          "host": "portal.local",
+          "content-length": "29"
+        },
+        "body": "user=admin&pass=PassWord4!",
+        "raw_preview": "POST /login HTTP/1.1\r\nHost: portal.local\r\nContent-Length: 29\r\n\r\nuser=admin&pass=PassWord4!"
+      },
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 40,
+          "confidence": 0.94,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "/login",
+            "attempt_count": 5
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_6",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 47000,
+      "dst_port": 22,
+      "protocol": "TCP",
+      "packets": 1,
+      "bytes": 60,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.9297,
+      "risk_score": 38,
+      "severity": "low",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 38,
+          "confidence": 0.91,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "ssh:22",
+            "attempt_count": 4
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_7",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 47001,
+      "dst_port": 22,
+      "protocol": "TCP",
+      "packets": 1,
+      "bytes": 60,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.9297,
+      "risk_score": 38,
+      "severity": "low",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 38,
+          "confidence": 0.91,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "ssh:22",
+            "attempt_count": 4
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_8",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 47002,
+      "dst_port": 22,
+      "protocol": "TCP",
+      "packets": 1,
+      "bytes": 60,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.9297,
+      "risk_score": 38,
+      "severity": "low",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 38,
+          "confidence": 0.91,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "ssh:22",
+            "attempt_count": 4
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_9",
+      "src_ip": "103.145.13.88",
+      "dst_ip": "10.0.0.20",
+      "src_port": 47003,
+      "dst_port": 22,
+      "protocol": "TCP",
+      "packets": 1,
+      "bytes": 60,
+      "decision": "ALERT",
+      "label": "http_credential_brute_force",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.9297,
+      "risk_score": 38,
+      "severity": "low",
+      "mitre": {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "http_credential_brute_force",
+          "score": 38,
+          "confidence": 0.91,
+          "mitre": "T1110.001",
+          "evidence": {
+            "endpoint": "ssh:22",
+            "attempt_count": 4
+          }
+        }
+      ]
+    }
+  ],
+  "matrix": {
+    "Credential Access": [
+      {
+        "id": "T1110.001",
+        "name": "Brute Force: Password Guessing"
+      }
+    ]
+  },
+  "llm_enabled": true,
+  "max_ai_flows": 5,
+  "demo_id": "brute_force_auth",
+  "title": "Kimlik Kaba Kuvvet Saldırısı (T1110.001)",
+  "subtitle": "Tek dış IP üzerinden /login ve SSH (:22) hedefli paralel parola denemeleri",
+  "severity": "high",
+  "precomputed_ai": {
+    "status": "completed",
+    "source": "demo_cache",
+    "analyzed_flow_count": 5,
+    "model": "precomputed-demo",
+    "provider": "static_cache",
+    "executive_summary": "103.145.13.88 adresinden hem HTTP /login formuna hem de TCP/22 SSH servisine eşzamanlı kaba kuvvet kimlik denemeleri tespit edildi.",
+    "flow_assessments": [
+      {
+        "flow_id": "flow_1",
+        "verdict": "Malicious",
+        "summary": "HTTP kimlik doğrulama uç noktasına ardışık kaba kuvvet denemesi (T1110.001)."
+      }
+    ],
+    "recommended_actions": [
+      "103.145.13.88 için rate-limit ve IP engeli uygulayın.",
+      "SSH şifre girişini kapatıp anahtar tabanlı doğrulama ve MFA zorunlu kılın."
+    ]
+  }
+}

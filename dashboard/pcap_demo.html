@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MITRE Mapper — PCAP Threat & ATT&CK Demo</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  body { font-family: 'Inter', sans-serif; background: #090d16; color: #e2e8f0; }
+  .font-mono { font-family: 'JetBrains Mono', monospace; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+</style>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100">
+
+<header class="border-b border-slate-800 bg-slate-900/90 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+  <div class="flex items-center space-x-3">
+    <div class="w-9 h-9 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center font-mono font-bold text-white">M</div>
+    <div>
+      <div class="font-bold text-white flex items-center gap-2">
+        <span>MITRE Mapper</span>
+        <span class="text-xs font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">PCAP Web Demo</span>
+      </div>
+      <div class="text-xs text-slate-400 font-mono">Sıfır-Maliyetli Hazır Demo + İsteğe Bağlı AI Triage</div>
+    </div>
+  </div>
+  <div class="flex items-center gap-3 text-xs font-mono">
+    <span id="health-pill" class="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">Kontrol ediliyor…</span>
+    <span id="llm-pill" class="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-cyan-300">LLM: -</span>
+  </div>
+</header>
+
+<main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+  <!-- Section 1: Zero-cost Precomputed Demos -->
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 class="text-sm font-semibold text-white uppercase tracking-wider font-mono">1. Hazır Demo Senaryosu İncele (0 ML CPU / 0 LLM Token)</h2>
+        <p class="text-xs text-slate-400 mt-0.5">Sunucuda önceden hesaplanmış statik JSON sonuçlarını anında inceleyin; kotadan ve krediden yemez.</p>
+      </div>
+    </div>
+    <div id="demo-buttons" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+  </section>
+
+  <!-- Section 2: Upload Real PCAP -->
+  <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 class="text-sm font-semibold text-white uppercase tracking-wider font-mono">2. Kendi PCAP Dosyanı Yükle &amp; Analiz Et</h2>
+        <p class="text-xs text-slate-400 mt-0.5">Yalnızca <code class="text-cyan-300">.pcap</code> / <code class="text-cyan-300">.pcapng</code> (maks. <span id="max-mb">20</span> MB). İlk aşamada sadece yerel ML + MITRE çalışır (<span class="text-emerald-400">0 LLM token</span>).</p>
+      </div>
+    </div>
+    <form id="upload-form" class="flex flex-col md:flex-row items-stretch md:items-end gap-3">
+      <div class="flex-1">
+        <label class="block text-xs font-mono text-slate-400 mb-1">PCAP / PCAPNG Dosyası</label>
+        <input id="pcap-file" type="file" accept=".pcap,.pcapng" required
+               class="w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-md file:border-0 file:bg-slate-800 file:text-cyan-300 hover:file:bg-slate-700 bg-slate-950 border border-slate-800 rounded-md p-1.5"/>
+      </div>
+      <div id="access-code-wrap" class="hidden w-full md:w-48">
+        <label class="block text-xs font-mono text-slate-400 mb-1">Erişim Kodu</label>
+        <input id="access-code" type="password" placeholder="DEMO_ACCESS_CODE"
+               class="w-full px-3 py-2 text-xs bg-slate-950 border border-slate-800 rounded-md text-slate-100"/>
+      </div>
+      <div id="turnstile-wrap" class="hidden"></div>
+      <button id="upload-btn" type="submit"
+              class="px-5 py-2.5 rounded-md bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold font-mono whitespace-nowrap">
+        PCAP Analiz Et (ML + MITRE)
+      </button>
+    </form>
+    <div id="status-banner" class="hidden mt-3 px-3 py-2 rounded-md text-xs font-mono border"></div>
+  </section>
+
+  <!-- Section 3: Results Dashboard -->
+  <section id="results-area" class="hidden space-y-6">
+    <!-- KPI Row -->
+    <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div class="rounded-lg border border-slate-800 bg-slate-900/70 p-4">
+        <div class="text-[11px] font-mono text-slate-400">TOPLAM PAKET</div>
+        <div id="kpi-packets" class="text-2xl font-bold font-mono text-white mt-1">-</div>
+      </div>
+      <div class="rounded-lg border border-slate-800 bg-slate-900/70 p-4">
+        <div class="text-[11px] font-mono text-slate-400">AKIŞ SAYISI</div>
+        <div id="kpi-flows" class="text-2xl font-bold font-mono text-white mt-1">-</div>
+      </div>
+      <div class="rounded-lg border border-rose-900/60 bg-rose-950/20 p-4">
+        <div class="text-[11px] font-mono text-rose-300">ANOMALİ / SALDIRI</div>
+        <div id="kpi-anom" class="text-2xl font-bold font-mono text-rose-400 mt-1">-</div>
+      </div>
+      <div class="rounded-lg border border-slate-800 bg-slate-900/70 p-4">
+        <div class="text-[11px] font-mono text-slate-400">MITRE TEKNİĞİ</div>
+        <div id="kpi-techs" class="text-2xl font-bold font-mono text-cyan-400 mt-1">-</div>
+      </div>
+      <div class="rounded-lg border border-slate-800 bg-slate-900/70 p-4">
+        <div class="text-[11px] font-mono text-slate-400">İŞLEM SÜRESİ</div>
+        <div id="kpi-ms" class="text-2xl font-bold font-mono text-emerald-400 mt-1">-</div>
+      </div>
+    </div>
+
+    <!-- On-Demand AI Analysis Card -->
+    <div class="rounded-xl border border-cyan-900/60 bg-slate-900/80 p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="text-sm font-semibold text-white font-mono">AI Yönetici Özeti &amp; Triage (On-Demand)</h3>
+          <p id="ai-subtitle" class="text-xs text-slate-400 mt-0.5">LLM yalnızca butona basıldığında en kritik akışlar için tetiklenir.</p>
+        </div>
+        <button id="ai-btn" onclick="triggerAiAnalysis()"
+                class="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold font-mono">
+          🤖 AI Analizi Başlat (En Kritik <span id="ai-max-flows">5</span> Akış)
+        </button>
+      </div>
+      <div id="ai-output" class="hidden mt-4 pt-4 border-t border-slate-800 space-y-2 text-xs"></div>
+    </div>
+
+    <!-- MITRE ATT&CK Matrix -->
+    <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      <h3 class="text-sm font-semibold text-white font-mono mb-3">Tespit Edilen MITRE ATT&amp;CK Matrisi</h3>
+      <div id="mitre-matrix" class="flex flex-wrap gap-3"></div>
+    </div>
+
+    <!-- Flows Table -->
+    <div class="rounded-xl border border-slate-800 bg-slate-900/70 overflow-hidden">
+      <div class="px-5 py-3 border-b border-slate-800 flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white font-mono">Akış Analiz Tablosu</h3>
+        <span id="source-badge" class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300">-</span>
+      </div>
+      <div class="overflow-x-auto max-h-96">
+        <table class="w-full text-left text-xs font-mono">
+          <thead class="bg-slate-950/90 text-slate-400 border-b border-slate-800 sticky top-0">
+            <tr>
+              <th class="py-2.5 px-4">Karar</th>
+              <th class="py-2.5 px-4">Sınıf / Etiket</th>
+              <th class="py-2.5 px-4">Kaynak → Hedef</th>
+              <th class="py-2.5 px-4">Proto</th>
+              <th class="py-2.5 px-4">Risk</th>
+              <th class="py-2.5 px-4">MITRE ATT&amp;CK</th>
+              <th class="py-2.5 px-4">Kanıt Özeti</th>
+            </tr>
+          </thead>
+          <tbody id="flows-body" class="divide-y divide-slate-800/70"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+const state = { config: {}, currentResult: null, turnstileToken: null };
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function showBanner(msg, type = 'info') {
+  const el = document.getElementById('status-banner');
+  el.classList.remove('hidden', 'border-rose-700', 'bg-rose-950/50', 'text-rose-200', 'border-cyan-700', 'bg-cyan-950/40', 'text-cyan-200');
+  if (type === 'error') {
+    el.classList.add('border-rose-700', 'bg-rose-950/50', 'text-rose-200');
+  } else {
+    el.classList.add('border-cyan-700', 'bg-cyan-950/40', 'text-cyan-200');
+  }
+  el.textContent = msg;
+}
+
+function renderAiBlock(ai) {
+  const box = document.getElementById('ai-output');
+  box.classList.remove('hidden');
+  const assessments = (ai.flow_assessments || []).map(f =>
+    `<div class="px-3 py-1.5 rounded bg-slate-950 border border-slate-800"><span class="text-cyan-300 font-mono">${esc(f.flow_id)}</span> [${esc(f.verdict)}]: ${esc(f.summary)}</div>`
+  ).join('');
+  const actions = (ai.recommended_actions || []).map(a => `<li class="text-slate-300">• ${esc(a)}</li>`).join('');
+  box.innerHTML = `
+    <div class="flex flex-wrap gap-2 text-[11px] font-mono text-slate-400">
+      <span class="px-2 py-0.5 rounded bg-slate-800 text-indigo-300">Durum: ${esc(ai.status)}</span>
+      <span class="px-2 py-0.5 rounded bg-slate-800">Model: ${esc(ai.model)} (${esc(ai.provider)})</span>
+      <span class="px-2 py-0.5 rounded bg-slate-800">Analiz Edilen Akış: ${esc(ai.analyzed_flow_count)}</span>
+    </div>
+    <p class="text-slate-100 leading-relaxed">${esc(ai.executive_summary)}</p>
+    ${assessments ? `<div class="space-y-1">${assessments}</div>` : ''}
+    ${actions ? `<ul class="space-y-1 pt-1">${actions}</ul>` : ''}
+  `;
+}
+
+function renderResults(res) {
+  state.currentResult = res;
+  document.getElementById('results-area').classList.remove('hidden');
+  const st = res.stats || {};
+  document.getElementById('kpi-packets').textContent = st.total_packets ?? '-';
+  document.getElementById('kpi-flows').textContent = st.total_flows ?? '-';
+  document.getElementById('kpi-anom').textContent = st.anomalous_flows ?? '0';
+  document.getElementById('kpi-techs').textContent = (st.techniques_detected || []).length;
+  document.getElementById('kpi-ms').textContent = st.processing_ms !== undefined ? `${st.processing_ms} ms` : '0 ms';
+  document.getElementById('source-badge').textContent = res.source === 'demo_cache' ? 'Statik Demo Cache (0 Kredi)' : 'Canlı PCAP ML Çıktısı';
+
+  const matrixEl = document.getElementById('mitre-matrix');
+  const matrix = res.matrix || {};
+  const tactics = Object.keys(matrix);
+  matrixEl.innerHTML = tactics.length
+    ? tactics.map(tac => `
+        <div class="min-w-[200px] rounded-lg border border-slate-800 bg-slate-950/80 p-3">
+          <div class="text-[11px] font-mono font-bold text-cyan-400 uppercase mb-2">${esc(tac)}</div>
+          <div class="space-y-1">
+            ${(matrix[tac] || []).map(t => `<div class="text-xs px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-200"><span class="text-rose-300 font-mono">${esc(t.id)}</span> ${esc(t.name)}</div>`).join('')}
+          </div>
+        </div>`).join('')
+    : '<span class="text-xs text-slate-400 font-mono">Bu PCAP dosyasında saldırı tekniği tespit edilmedi.</span>';
+
+  const tbody = document.getElementById('flows-body');
+  tbody.innerHTML = (res.flows || []).map(f => {
+    const isBen = f.decision === 'BENIGN';
+    const badge = isBen
+      ? 'bg-emerald-950 text-emerald-300 border-emerald-800'
+      : 'bg-rose-950 text-rose-300 border-rose-800';
+    const ev = f.http_evidence ? `${f.http_evidence.method} ${f.http_evidence.uri}`
+      : (f.dns_evidence ? `DNS: ${f.dns_evidence.query}`
+      : (f.behavioral_findings && f.behavioral_findings[0] ? f.behavioral_findings[0].behavior : `L1 conf=${f.layer1_confidence}`));
+    return `<tr class="hover:bg-slate-800/40">
+      <td class="py-2 px-4"><span class="px-2 py-0.5 rounded border text-[10px] ${badge}">${esc(f.decision)}</span></td>
+      <td class="py-2 px-4 text-white">${esc(f.label)}</td>
+      <td class="py-2 px-4 text-slate-300">${esc(f.src_ip)}:${esc(f.src_port)} → ${esc(f.dst_ip)}:${esc(f.dst_port)}</td>
+      <td class="py-2 px-4 text-slate-400">${esc(f.protocol)}</td>
+      <td class="py-2 px-4 ${f.risk_score >= 70 ? 'text-rose-400 font-bold' : 'text-slate-300'}">${esc(f.risk_score)}</td>
+      <td class="py-2 px-4 text-cyan-300">${esc((f.mitre || {}).id)}</td>
+      <td class="py-2 px-4 text-slate-400 max-w-xs truncate">${esc(ev)}</td>
+    </tr>`;
+  }).join('');
+
+  const aiBox = document.getElementById('ai-output');
+  const aiBtn = document.getElementById('ai-btn');
+  if (res.precomputed_ai) {
+    renderAiBlock(res.precomputed_ai);
+    aiBtn.disabled = true;
+    aiBtn.textContent = '✓ Statik Demo AI Özeti Yüklü (0 Kredi)';
+  } else {
+    aiBox.classList.add('hidden');
+    aiBtn.disabled = false;
+    aiBtn.innerHTML = `🤖 AI Analizi Başlat (En Kritik <span id="ai-max-flows">${esc(state.config.max_flows_per_pcap || 5)}</span> Akış)`;
+  }
+}
+
+async function loadDemo(id) {
+  try {
+    const res = await fetch(`/api/v1/demos/${encodeURIComponent(id)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Demo yüklenemedi');
+    showBanner(`Hazır demo yüklendi: ${data.title} (0 ML CPU / 0 LLM Token).`);
+    renderResults(data);
+  } catch (err) {
+    showBanner(err.message, 'error');
+  }
+}
+
+async function triggerAiAnalysis() {
+  if (!state.currentResult || state.currentResult.precomputed_ai) return;
+  const btn = document.getElementById('ai-btn');
+  btn.disabled = true;
+  btn.textContent = 'AI Triage Çalışıyor…';
+  try {
+    const res = await fetch('/api/v1/pcap/ai-analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        flows: state.currentResult.flows || [],
+        turnstile_token: state.turnstileToken,
+        access_code: document.getElementById('access-code').value || null,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    renderAiBlock(data);
+  } catch (err) {
+    showBanner(`AI Analizi hatası: ${err.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = `🤖 AI Analizi Tekrarla (En Kritik ${state.config.max_flows_per_pcap || 5} Akış)`;
+  }
+}
+
+document.getElementById('upload-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const fileInput = document.getElementById('pcap-file');
+  if (!fileInput.files || !fileInput.files[0]) return;
+  const form = new FormData();
+  form.append('file', fileInput.files[0]);
+  if (state.turnstileToken) form.append('turnstile_token', state.turnstileToken);
+  const code = document.getElementById('access-code').value;
+  if (code) form.append('access_code', code);
+
+  const btn = document.getElementById('upload-btn');
+  btn.disabled = true;
+  showBanner('PCAP streaming olarak analiz ediliyor (geçici /tmp dosyası işlem sonrası silinecek)…');
+  try {
+    const res = await fetch('/api/v1/pcap/analyze', { method: 'POST', body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    showBanner(`PCAP analiz edildi: ${data.stats.total_flows} akış (${data.stats.anomalous_flows} anomali) | ${data.stats.processing_ms} ms.`);
+    renderResults(data);
+  } catch (err) {
+    showBanner(`Yükleme/Analiz reddedildi: ${err.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+window.addEventListener('DOMContentLoaded', async () => {
+  try {
+    const h = await fetch('/healthz');
+    document.getElementById('health-pill').textContent = h.ok ? '● Servis Hazır' : '● Servis Hatası';
+  } catch (_) {}
+
+  try {
+    const cfg = await (await fetch('/api/v1/config')).json();
+    state.config = cfg;
+    document.getElementById('max-mb').textContent = cfg.max_pcap_size_mb || 20;
+    document.getElementById('ai-max-flows').textContent = cfg.max_flows_per_pcap || 5;
+    document.getElementById('llm-pill').textContent = cfg.llm_enabled ? `LLM: ${cfg.llm_provider} (On-Demand)` : 'LLM: Kapalı (Sadece ML)';
+    if (cfg.access_code_required) document.getElementById('access-code-wrap').classList.remove('hidden');
+    if (cfg.turnstile_enabled && cfg.turnstile_site_key) {
+      const wrap = document.getElementById('turnstile-wrap');
+      wrap.classList.remove('hidden');
+      const w = document.createElement('div');
+      w.className = 'cf-turnstile';
+      w.dataset.sitekey = cfg.turnstile_site_key;
+      w.dataset.callback = 'onTurnstileOk';
+      wrap.appendChild(w);
+      window.onTurnstileOk = (tok) => { state.turnstileToken = tok; };
+      const s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+      s.async = true; s.defer = true;
+      document.head.appendChild(s);
+    }
+  } catch (_) {}
+
+  try {
+    const { demos } = await (await fetch('/api/v1/demos')).json();
+    const box = document.getElementById('demo-buttons');
+    box.innerHTML = (demos || []).map(d => `
+      <button onclick="loadDemo('${esc(d.id)}')" class="text-left p-3.5 rounded-lg border border-slate-800 bg-slate-950/80 hover:border-cyan-600 transition">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-bold text-white">${esc(d.title)}</span>
+          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">0 Token</span>
+        </div>
+        <div class="text-[11px] text-slate-400 mt-1">${esc(d.subtitle)}</div>
+        <div class="text-[10px] font-mono text-slate-500 mt-2">Akış: ${esc(d.flow_count)} | Anomali: ${esc(d.anomalous_flows)} | MITRE: ${esc((d.techniques || []).join(', '))}</div>
+      </button>
+    `).join('');
+  } catch (_) {}
+});
+</script>
+</body>
+</html>

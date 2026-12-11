@@ -1,0 +1,856 @@
+{
+  "analysis_id": "pcap_8bcd255527",
+  "source": "demo_cache",
+  "stats": {
+    "total_packets": 32,
+    "total_flows": 16,
+    "anomalous_flows": 15,
+    "benign_flows": 1,
+    "processing_ms": 2288.46,
+    "tactics_detected": [
+      "Discovery"
+    ],
+    "techniques_detected": [
+      "T1046"
+    ]
+  },
+  "flows": [
+    {
+      "flow_id": "flow_1",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42000,
+      "dst_port": 21,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_2",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42001,
+      "dst_port": 22,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_3",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42002,
+      "dst_port": 23,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_4",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42003,
+      "dst_port": 25,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_5",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42004,
+      "dst_port": 53,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_6",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42005,
+      "dst_port": 80,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_7",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42006,
+      "dst_port": 110,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_8",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42007,
+      "dst_port": 139,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_9",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42008,
+      "dst_port": 443,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_10",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42009,
+      "dst_port": 445,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_11",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42010,
+      "dst_port": 3306,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_12",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42011,
+      "dst_port": 3389,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_13",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42012,
+      "dst_port": 5432,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_14",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42013,
+      "dst_port": 6379,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_15",
+      "src_ip": "185.220.101.46",
+      "dst_ip": "10.0.0.15",
+      "src_port": 42014,
+      "dst_port": 8080,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "ALERT",
+      "label": "multi_port_service_scan",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.493,
+      "risk_score": 35,
+      "severity": "low",
+      "mitre": {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)",
+        "tactic": "Discovery"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": [
+        {
+          "behavior": "multi_port_service_scan",
+          "score": 35,
+          "confidence": 0.93,
+          "mitre": "T1046",
+          "evidence": {
+            "target_ip": "10.0.0.15",
+            "unique_dst_ports": 15,
+            "scanned_ports": [
+              21,
+              22,
+              23,
+              25,
+              53,
+              80,
+              110,
+              139,
+              443,
+              445,
+              3306,
+              3389,
+              5432,
+              6379,
+              8080
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "flow_id": "flow_16",
+      "src_ip": "192.168.1.25",
+      "dst_ip": "140.82.121.5",
+      "src_port": 51000,
+      "dst_port": 443,
+      "protocol": "TCP",
+      "packets": 2,
+      "bytes": 80,
+      "decision": "BENIGN",
+      "label": "Benign",
+      "layer1_label": "Benign",
+      "layer1_confidence": 0.9546,
+      "risk_score": 10,
+      "severity": "informational",
+      "mitre": {
+        "id": "-",
+        "name": "Routine Traffic",
+        "tactic": "Benign"
+      },
+      "http_evidence": null,
+      "dns_evidence": null,
+      "behavioral_findings": []
+    }
+  ],
+  "matrix": {
+    "Discovery": [
+      {
+        "id": "T1046",
+        "name": "Network Service Discovery (Port Scan)"
+      }
+    ]
+  },
+  "llm_enabled": true,
+  "max_ai_flows": 5,
+  "demo_id": "port_scan_recon",
+  "title": "Port Taraması & Keşif (T1046)",
+  "subtitle": "15 kritik porta ardışık SYN + RST keşif dalgası (185.220.101.46 -> 10.0.0.15)",
+  "severity": "medium",
+  "precomputed_ai": {
+    "status": "completed",
+    "source": "demo_cache",
+    "analyzed_flow_count": 5,
+    "model": "precomputed-demo",
+    "provider": "static_cache",
+    "executive_summary": "185.220.101.46 IP adresi 10.0.0.15 hedefine yönelik 15 farklı servis portuna hızlı TCP SYN taraması gerçekleştirmiştir.",
+    "flow_assessments": [
+      {
+        "flow_id": "flow_1",
+        "verdict": "Malicious",
+        "summary": "Çoklu hedef port üzerine SYN+RST keşif sondası (T1046)."
+      }
+    ],
+    "recommended_actions": [
+      "185.220.101.46 kaynağını güvenlik duvarından geçici olarak karantinaya alın.",
+      "3306, 3389 ve 6379 portlarının dış erişime kapalı olduğunu doğrulayın."
+    ]
+  }
+}
