@@ -1,6 +1,6 @@
 # MITRE Mapper v2 — Mimari Geçiş & Durum Kontrolü (`Status Check`)
 
-> **Son Güncelleme:** 2026-12-07 | **Hedef Yığın:** Zeek JSON → Redis Streams → Zeek-Native ML + Redis TTL Korelasyon → Async Qwen/MITRE → FastAPI SSE → Kafka/OpenSearch → Azure for Students
+> **Son Güncelleme:** 2026-12-11 | **Hedef Yığın:** Zeek JSON → Redis Streams → Zeek-Native ML + Redis TTL Korelasyon → Async Qwen/MITRE → FastAPI SSE → Kafka/OpenSearch → Azure for Students
 
 Bu belge, `mitre_mapper` projesinin mevcut PyShark/NFv2 mimarisinden **Zeek-Native + Event-Driven (Redis Streams → Kafka/OpenSearch) + Azure Cloud** mimarisine geçişindeki tek doğruluk kaynağı (*Single Source of Truth*) ve adım adım ilerleme kontrol listesidir.
 
@@ -11,8 +11,8 @@ Bu belge, `mitre_mapper` projesinin mevcut PyShark/NFv2 mimarisinden **Zeek-Nati
 | Faz | Kapsam | Durum | Tamamlanma | Hedef Çıktı |
 | :--- | :--- | :--- | :--- | :--- |
 | **Mevcut Temel (v1)** | PyShark/Scapy + NFv2 (39 özellik) + Layer 2 TF-IDF + Kör Qwen Validator + Network-Observable MITRE | ✅ Mevcut Temel | `100%` | Referans çekirdek korunuyor (`core/`, `app/`, `dashboard/`, `tests/` 15/15 geçer) |
-| **Faz 0 — Veri & ML** | Güncel Zeek veri setleri (`data/raw/`), 8 sınıflı Zeek-Native XGBoost (24 özellik), HTTP/DNS dedektörleri | ✅ Tamamlandı | `100%` | Sıfır *train-serve skew*, güncel Zeek modelleri & MLflow (`mlflow.db`) artefaktları |
-| **Faz 1 — Temiz Çekirdek** | Zeek JSON (`conn`/`http`/`dns`) → Redis Streams → Hızlı Worker'lar → Redis TTL Korelasyon → Async `qwen35-uncensored` + MITRE → FastAPI SSE | ✅ Tamamlandı | `100%` | Bellek sızıntısız, olay tabanlı SOC çekirdeği (`tests/test_phase1_pipeline.py` + canlı Redis/Ollama doğrulandı) |
+| **Faz 0 — Veri & ML** | Güncel Zeek veri setleri (`data/raw/`), 8 sınıflı Conn XGBoost (`24` özellik), 13 sınıflı HTTP TF-IDF, 3 sınıflı DNS XGBoost (`12` özellik), 4 sınıflı SSL/TLS XGBoost (`12` özellik) | ✅ Tamamlandı | `100%` | Sıfır *train-serve skew*, 4 güncel Zeek modeli & MLflow (`mlflow.db`) artefaktları |
+| **Faz 1 — Temiz Çekirdek** | Zeek JSON (`conn`/`http`/`dns`/`ssl`/`ssh`/`smb`/`kerberos`/`rdp`/`arp`) → Redis Streams (`5` ham + `1` doğrulama) → `6` Hızlı Worker → Redis TTL Korelasyon → Async `qwen35-uncensored` + MITRE → FastAPI SSE | ✅ Tamamlandı | `100%` | Bellek sızıntısız, olay tabanlı NDR/SOC çekirdeği (`tests/` 43/43 geçer) |
 | **Faz 2 — Kurumsal Ölçek** | Taşıyıcı katmanda Kafka (`zeek.*`, `alerts.*`), Redis (yalnızca state/TTL/cache), uzun dönemli arama için OpenSearch/Elasticsearch | ⏳ Bekliyor | `0%` | Yatay ölçeklenebilir veri mühendisliği omurgası ve tarihsel *Threat Hunting* |
 | **Faz 3 — Azure Yayını** | Gizli bilgi/imaj temizliği, Serverless LLM API (`env`), Token/HTTPS güvenliği, Azure for Students dağıtımı | ⏳ Bekliyor | `0%` | Canlı Azure ortamında güvenli SOC API + Dashboard + Duman Testi |
 
@@ -30,14 +30,18 @@ Bu belge, `mitre_mapper` projesinin mevcut PyShark/NFv2 mimarisinden **Zeek-Nati
 
 ```mermaid
 flowchart LR
-    Z["Zeek Sensor (conn.log + http.log + dns.log JSON)"] -->|"Faz 1: Redis Streams (zeek:conn / zeek:http / zeek:dns)"| BUS["Event Bus (Faz 1: Redis Streams / Faz 2: Kafka)"]
-    BUS --> W1["Conn ML Worker (18+3 Zeek-Native XGBoost)"]
-    BUS --> W2["HTTP Worker (TF-IDF + Exploit Fast-Path)"]
-    BUS --> W3["DNS Worker (Entropi + DGA + Tunneling)"]
+    Z["Zeek Sensor (conn + http + dns + ssl + ssh/smb/krb/rdp/arp JSON)"] -->|"Faz 1: Redis Streams (zeek:conn / http / dns / ssl / proto)"| BUS["Event Bus (Faz 1: Redis Streams / Faz 2: Kafka)"]
+    BUS --> W1["Conn ML Worker (24 Özellik + Stratum)"]
+    BUS --> W2["HTTP Worker (13 Sınıf TF-IDF + Exploit Fast-Path)"]
+    BUS --> W3["DNS Worker (DGA + Tunnel + Amp + Fast-Flux + Mining)"]
+    BUS --> W4["SSL/TLS Worker (JA3/JA4 + Self-Signed + DoH + Mining TLS)"]
+    BUS --> W5["Protocol Worker (SSH + SMB + Kerberos + RDP + ARP)"]
 
     W1 <-->|"60s Sliding Window + uid Correlation"| RSTATE["Redis Hash / TTL State & Cache"]
     W2 --> RSTATE
     W3 --> RSTATE
+    W4 --> RSTATE
+    W5 --> RSTATE
 
     RSTATE -->|"Consolidated Alert / Evidence"| Q["Async Qwen Validator + Network MITRE + SOAR Worker"]
     Q -->|"alerts.enriched"| API["FastAPI SSE + SOC Dashboard"]
@@ -133,38 +137,43 @@ Eski `NF-UQ-NIDS-v2` veri setindeki birbirine karışan 16 akademik etiket yerin
 
 ### 3.4 Faz 0 MLOps Görev & Kalite Kapısı Kontrol Listesi
 
-- [x] **Ortak Özellik Çıkarıcı:** `core/zeek_features.py` *(24 `conn.log` + 60s kayan pencere özelliği ve 12 `dns.log` özelliği; sıfır IP/port/uid sızıntısı)*
+- [x] **Ortak Özellik Çıkarıcı:** `core/zeek_features.py` *(24 `conn.log` + 60s kayan pencere özelliği, 12 `dns.log` özelliği ve 12 `ssl.log` TLS/JA3/SNI/DoH/Mining özelliği; sıfır IP/port/uid sızıntısı)*
 - [x] **ETL Birleştirici:** `mlops/build_zeek_dataset.py` *(`data/zeek_v2_dataset.csv`: 113.192 satır, 90.548 train / 22.644 test, `session_group` çakışması = 0)*
 - [x] **Zeek-Native XGBoost Eğitimi:** `mlops/train_zeek_xgb.py` *(8 sınıflı 24 özellikli model, MLflow SQLite `MITRE_SOC_Zeek_v2` kaydı, `artifacts/xgb_zeek_v2.joblib`)*
-- [x] **HTTP Layer 2 Güncellemesi:** `mlops/train_http_tfidf.py` *(`models/http_zeek_tfidf_v2.joblib`, `Layer2PayloadClassifier` ile tam uyumlu)*
+- [x] **HTTP Layer 2 Güncellemesi:** `mlops/train_http_tfidf.py` *(`models/http_zeek_tfidf_v2.joblib` — 13 sınıf: klasik OWASP + `xxe`, `deserialization`, `webshell_c2`, `malicious_file_upload`, `api_graphql_abuse`; `Layer2PayloadClassifier` ile tam uyumlu)*
 - [x] **DNS Dedektör Eğitimi:** `mlops/train_dns_detector.py` *(`models/dns_zeek_detector_v2.joblib`, taban domain bazlı grup izolasyonlu split, domain çakışması = 0)*
+- [x] **SSL/TLS Dedektör Eğitimi:** `mlops/train_ssl_detector.py` *(`models/ssl_zeek_detector_v2.joblib`, 4 sınıf / 12 özellik, `artifacts/ssl_detector_metrics.json`)*
 - [x] **Faz 0 Kalite Kapısı Doğrulaması:**
-  - [x] Test **Macro-F1 ≥ 0.90** *(Conn XGBoost: `0.9800`, HTTP TF-IDF: `0.9388`, DNS XGBoost: `0.9957`)*
-  - [x] Canlı macOS `en0` benign yakalamada **False Positive Oranı < %1.0** *(`0/26` = `%0.00`)*
-  - [x] Tekil XGBoost çıkarım gecikmesi **< 5 ms** *(`0.590 ms`)*
+  - [x] Test **Macro-F1 ≥ 0.90** *(Conn XGBoost: `0.9800`, HTTP TF-IDF 13 Sınıf: `0.9795`, DNS XGBoost: `0.9957`, SSL/TLS XGBoost: `0.9935`)*
+  - [x] Canlı macOS `en0` benign yakalamada **False Positive Oranı < %1.0** *(`conn.log`: `0/26`, `ssl.log` `SslTlsWorker`: `0/18` = `%0.00`)*
+  - [x] Tekil çıkarım gecikmesi **< 5 ms** *(Conn: `0.590 ms`, HTTP: `0.334 ms`, DNS: `0.086 ms`, SSL: `0.119 ms`)*
 
 #### Faz 0 Doğrulanan Model Metrikleri
 
 | Model | Artefakt | Veri Boyutu (Train / Test) | Holdout Accuracy | Holdout Macro-F1 | Benign FPR | Tekil Gecikme |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: |
 | **Zeek Conn XGBoost (8 Sınıf)** | `artifacts/xgb_zeek_v2.joblib` | `90.548 / 22.644` (`24` özellik) | `0.9951` | **`0.9800`** *(Real-only: `0.9034`)* | **`0.0000`** *(en0 `0/26`)* | **`0.590 ms`** |
-| **Zeek HTTP TF-IDF (8 Sınıf)** | `models/http_zeek_tfidf_v2.joblib` | `5.320 / 1.330` (`6.650` toplam) | `0.9526` | **`0.9388`** | **`0.0000`** | **`0.327 ms`** |
+| **Zeek HTTP TF-IDF (13 Sınıf)** | `models/http_zeek_tfidf_v2.joblib` | `7.876` toplam (`1.576` test) | `0.9797` | **`0.9795`** | **`0.0000`** | **`0.334 ms`** |
 | **Zeek DNS XGBoost (3 Sınıf)** | `models/dns_zeek_detector_v2.joblib` | `88.000 / 22.000` (`12` özellik) | `0.9967` | **`0.9957`** | **`0.0003`** | **`0.086 ms`** |
+| **Zeek SSL/TLS XGBoost (4 Sınıf)** | `models/ssl_zeek_detector_v2.joblib` | `10.800 / 2.700` (`12` özellik) | `0.9933` | **`0.9935`** | **`0.0127`** *(worker en0 `0/18`)* | **`0.119 ms`** |
 
 ---
 
 ## 4. Faz 1: Temiz Çekirdek (`Zeek → Redis Streams → Workers → FastAPI SSE`)
 
 ### 4.1 Zeek Üretici & Log Taşıyıcı (`zeek/`)
-- [x] `zeek/local.zeek` yapılandırması (`LogAscii::use_json=T` ile `conn`/`http`/`dns`/`ssl` çıktılarının yapılandırılmış JSON üretmesi)
-- [x] `zeek/http_post_body.zeek` (`http_entity_data` olayı üzerinden HTTP `POST`/`PUT` gövdelerinin **ilk 2 KB** kısmını `http.log` JSON'una ekleyen script — gerçek Zeek ikilisiyle doğrulandı)
-- [x] `workers/zeek_shipper.py` *(inode/rotasyon dayanıklı tailer ve tek seferlik yükleyici: `conn.log`, `http.log`, `dns.log` → `zeek:conn`, `zeek:http`, `zeek:dns` Redis Streams'e `MAXLEN ~ 50000` sınırıyla yazım)*
+- [x] `zeek/local.zeek` yapılandırması (`LogAscii::use_json=T` + `ssh`, `smb`, `krb`, `rdp`, `ssl/validate-certs` ile yapılandırılmış JSON çıktıları)
+- [x] `zeek/http_post_body.zeek` (`http_entity_data` olayı üzerinden HTTP `POST`/`PUT` gövdelerinin **ilk 2 KB** kısmını `http.log` JSON'una ekleyen script)
+- [x] `zeek/tls_fingerprint.zeek` & `zeek/arp_monitor.zeek` (`ssl.log` JA3/JA4 parmak izleri ve `ARPMon::LOG` → `arp.log` L2 ARP takibi)
+- [x] `workers/zeek_shipper.py` *(inode/rotasyon dayanıklı tailer: `conn.log`, `http.log`, `dns.log`, `ssl.log`, `ssh.log`, `smb_mapping.log`, `smb_files.log`, `kerberos.log`, `rdp.log`, `arp.log` → `zeek:conn`, `zeek:http`, `zeek:dns`, `zeek:ssl`, `zeek:proto` Redis Streams'e yazım)*
 
 ### 4.2 Hızlı Analiz Worker'ları (`workers/`)
-- [x] `workers/conn_ml_worker.py` (`XREADGROUP` consumer group ile `zeek:conn` okuma, 24 Zeek-native özellik çıkarımı, `xgb_zeek_v2.joblib` skorlama + izole 0B probe filtresi)
-- [x] `workers/http_payload_worker.py` (`zeek:http` akışından URI + Header + 2 KB `post_body` okuma, `http_zeek_tfidf_v2.joblib` + deterministik exploit regex analizi)
-- [x] `workers/dns_worker.py` (`zeek:dns` üzerinden `dns_zeek_detector_v2.joblib` ile DGA & DNS Tunneling skorlaması)
-- [x] `workers/run_all.py` *(Tüm Faz 1 worker filosunu ve opsiyonel canlı Zeek yakalayıcıyı tek komuttan yöneten supervisor CLI)*
+- [x] `workers/conn_ml_worker.py` (`XREADGROUP` consumer group ile `zeek:conn` okuma, 24 Zeek-native özellik, `xgb_zeek_v2.joblib` + Stratum Cryptojacking `cryptojacking_stratum` + yakın DNS uyarısı bastırma)
+- [x] `workers/http_payload_worker.py` (`zeek:http` akışından URI + Header + 2 KB `post_body` okuma, 13 sınıflı `http_zeek_tfidf_v2.joblib` + XXE/Deserialization/WebShell/FileUpload/GraphQL regex fast-path)
+- [x] `workers/dns_worker.py` (`zeek:dns` üzerinden `dns_zeek_detector_v2.joblib` DGA/Tunneling + `ANY` DNS Amplification + Fast-Flux C2 + Cryptojacking Mining DNS + `dga_burst` tekilleştirme)
+- [x] `workers/ssl_worker.py` (`zeek:ssl` üzerinden `ssl_zeek_detector_v2.joblib` + JA3 C2 + Self-Signed/Cert Anomaly + DoH Bypass + Cryptojacking TLS)
+- [x] `workers/protocol_worker.py` (`zeek:proto` üzerinden SSH Brute Force, SMB Admin Share Enumeration & Ransomware, Kerberoasting & Preauth Brute Force, RDP Brute Force ve ARP Spoofing/MITM)
+- [x] `workers/run_all.py` *(6 worker sürecini ve opsiyonel canlı Zeek yakalayıcıyı tek komuttan yöneten supervisor CLI)*
 
 ### 4.3 Redis Hash / TTL Kanıt Biriktirme & Korelasyon (`core/redis_correlator.py`)
 - [x] **Zeek `uid` Çoklu Log Birleştirme:** `conn` + `http` + `dns` olaylarını `zeek:uid:{uid}` Redis Hash içinde **180 sn TTL** ile birleştirme
@@ -194,6 +203,16 @@ Eski `NF-UQ-NIDS-v2` veri setindeki birbirine karışan 16 akademik etiket yerin
 
 ---
 
+## 5.5 Planlanan Ek Özellikler (Backlog)
+
+### Dinamik Honeypot / Cyber Deception (`workers/honeypot_worker.py`)
+- [ ] **Opt-In Güvenli Başlatma & İzolasyon:** Varsayılan olarak kapalı olmalı; yalnızca `--enable-honeypot` bayrağıyla açılıp varsayılan `127.0.0.1` üzerinde dinlemeli (kurumsal/genel ağda yanlışlıkla açılmaması için LAN/dışa açılım sadece izole ev/lab ortamında açıkça `--honeypot-bind 0.0.0.0` verilerek aktif edilir).
+- [ ] **Düşük Etkileşimli Sahte Servisler & Periyodik Port Rotasyonu:** Saf `asyncio` ile aynı anda `2–3` düşük etkileşimli sahte servis (sahte SSH, sahte HTTP `/admin`, sahte Redis/MySQL karşılama banner'ı) açıp `1024+` port havuzundan `15–30` dakikalık aralıklarla çakışmasız port rotasyonu yapması.
+- [ ] **DoS ve Güvenlik Sınırları:** Sıfır komut çalıştırma; `max_concurrent_connections`, `3 sn` socket timeout, en fazla `2 KB` ilk payload okuma ve kaynak IP başına rate-limit zorunluluğu.
+- [ ] **Redis Streams, 0 ms Validator & SOAR Entegrasyonu:** Sahte porta gelen bağlantı ve yakalanan ilk payload'ın `zeek:proto` veya `zeek:honeypot` stream'ine `honeypot_interaction` olayı olarak basılması; `threat_validator` 0 ms deterministik fast-path (`Malicious`), MITRE (`T1046` / `T1110` / `T1190` / `T1021`), SOAR aksiyonu ve Dashboard SSE akışıyla doğrulanıp unit testlerinin yazılması.
+
+---
+
 ## 6. Faz 3: Azure for Students Deployment & Güvenlik Sertleştirme
 
 - [ ] **Gizli Bilgi & İmaj Hijyeni Kontrolü:** `.gitignore`, `.dockerignore` doğrulaması, `requirements.txt` içerisine `redis` / `requests` / `kafka-python` eklenmesi, kod içinde sabit IP/URL kalmaması
@@ -209,23 +228,18 @@ Eski `NF-UQ-NIDS-v2` veri setindeki birbirine karışan 16 akademik etiket yerin
 ## 7. Hızlı Durum Kontrol & Başlatma Komutları
 
 ```bash
-# 1) Tüm test paketini çalıştır (23/23 geçmeli)
+# Tum test paketini calistir (43/43 gecmeli)
 .venv/bin/pytest tests -q
 
-# 2) Faz 1 Canlı Çalıştırma (Yerel macOS — Docker'sız 3 terminal)
-# Terminal 1 (Redis):
-redis-server /opt/homebrew/etc/redis.conf
-# Terminal 2 (Zeek Canlı Yakalama + Shipper + ML/HTTP/DNS/LLM Worker Filosu):
-sudo .venv/bin/python3 -m workers.run_all --interface en0
-# Terminal 3 (SOC Dashboard veya FastAPI):
-.venv/bin/python3 dashboard/soc_api.py
-# veya FastAPI SSE API:
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+# Faz 1 Canli Calistirma (Yerel macOS - Docker olmadan)
+brew services start redis
+sudo .venv/bin/python3 -m workers.run_all --interface en0 lo0
 
-# 3) Faz 1 aktifken Redis Stream gecikme ve mesaj sayılarını kontrol et
+# Faz 1 aktifken Redis Stream gecikme ve mesaj sayilarini kontrol et
 redis-cli XINFO GROUPS zeek:conn
-redis-cli XINFO GROUPS zeek:http
+redis-cli XINFO GROUPS zeek:ssl
+redis-cli XINFO GROUPS zeek:proto
 
-# 4) FastAPI sağlık ve kuyruk metriklerini kontrol et
+# FastAPI saglik ve kuyruk metriklerini kontrol et
 curl -fsS http://127.0.0.1:8000/api/v1/health | python3 -m json.tool
 ```

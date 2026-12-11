@@ -30,6 +30,8 @@ from workers.conn_ml_worker import ConnMlWorker
 from workers.dns_worker import DnsWorker
 from workers.http_payload_worker import HttpPayloadWorker
 from workers.llm_validator_worker import LlmValidatorWorker
+from workers.protocol_worker import ProtocolSecurityWorker
+from workers.ssl_worker import SslTlsWorker
 from workers.zeek_shipper import spawn_zeek_capture, tail_zeek_logs
 
 
@@ -60,6 +62,8 @@ def main() -> None:
 
     http_w = HttpPayloadWorker(bus, correlator)
     dns_w = DnsWorker(bus, correlator)
+    ssl_w = SslTlsWorker(bus, correlator)
+    proto_w = ProtocolSecurityWorker(bus, correlator)
     conn_w = ConnMlWorker(bus, correlator)
     llm_w = LlmValidatorWorker(bus, mitre_mode=args.mitre_mode)
 
@@ -67,6 +71,8 @@ def main() -> None:
     threads = [
         threading.Thread(target=http_w.run_forever, args=(stop_event,), name="http-worker", daemon=True),
         threading.Thread(target=dns_w.run_forever, args=(stop_event,), name="dns-worker", daemon=True),
+        threading.Thread(target=ssl_w.run_forever, args=(stop_event,), name="ssl-worker", daemon=True),
+        threading.Thread(target=proto_w.run_forever, args=(stop_event,), name="proto-worker", daemon=True),
         threading.Thread(target=conn_w.run_forever, args=(stop_event,), name="conn-worker", daemon=True),
         threading.Thread(target=llm_w.run_forever, args=(stop_event,), name="llm-worker", daemon=True),
     ]

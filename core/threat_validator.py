@@ -268,6 +268,8 @@ def build_validation_context(
         packet_count=None,
         flow_telemetry=None,
         dns_evidence=None,
+        ssl_evidence=None,
+        protocol_evidence=None,
         **_ignored,
 ):
     """
@@ -311,6 +313,10 @@ def build_validation_context(
     compact_dns = _compact_dns(dns_evidence)
     if compact_dns is not None:
         ctx["dns_evidence"] = compact_dns
+    if isinstance(ssl_evidence, dict) and ssl_evidence:
+        ctx["ssl_evidence"] = _compact(ssl_evidence, 500)
+    if isinstance(protocol_evidence, dict) and protocol_evidence:
+        ctx["protocol_evidence"] = _compact(protocol_evidence, 500)
     return ctx
 
 
@@ -347,6 +353,8 @@ def context_from_alert(metadata):
         packet_count=metadata.get("packet_count"),
         flow_telemetry=metadata.get("flow_telemetry"),
         dns_evidence=metadata.get("dns_evidence"),
+        ssl_evidence=metadata.get("ssl_evidence"),
+        protocol_evidence=metadata.get("protocol_evidence"),
     )
 
 
@@ -606,6 +614,10 @@ def _slim_context_for_prompt(context):
         {"dga_domain_generation", "dns_tunneling_exfiltration"} & behavior_names
     ):
         slim["dns_evidence"] = _compact_dns(context["dns_evidence"])
+    if context.get("ssl_evidence"):
+        slim["ssl_evidence"] = _compact(context["ssl_evidence"], 350)
+    if context.get("protocol_evidence"):
+        slim["protocol_evidence"] = _compact(context["protocol_evidence"], 350)
 
     def _drop_empty(value):
         if isinstance(value, dict):
@@ -778,6 +790,48 @@ def _behavioral_fast_path(context, started):
                 [str(ev.get("query") or ""), f"{ev.get('qtype_name', 'TXT')}/DNS_Tunneling_Exfil"],
                 "High-entropy multi-label DNS tunneling query indicates covert exfiltration.",
                 "Block tunneling domain and isolate source host.",
+            )
+        elif behavior == "known_malicious_ja3" and ev.get("ja3"):
+            matched = (
+                0.96,
+                [f"ja3={ev.get('ja3')}", f"family={ev.get('family') or 'C2'}"],
+                f"Known offensive/C2 TLS JA3 fingerprint ({ev.get('family')}) detected.",
+                "Block C2 destination IP and isolate compromised endpoint.",
+            )
+        elif behavior == "arp_spoofing_mitm":
+            matched = (
+                0.96,
+                [f"spa={ev.get('spa')}", str(ev.get("event_type") or "arp_spoof")],
+                "ARP cache poisoning / duplicate IP-MAC mapping indicates local MITM attack.",
+                "Quarantine offending MAC/port and enforce dynamic ARP inspection.",
+            )
+        elif behavior == "smb_ransomware_activity":
+            matched = (
+                0.96,
+                [str(ev.get("sample_file") or "ransom_file"), str(ev.get("action") or "SMB_WRITE")],
+                "SMB ransomware file extension or ransom note creation detected.",
+                "Isolate SMB client endpoint immediately and block lateral share access.",
+            )
+        elif behavior == "kerberoasting":
+            matched = (
+                0.94,
+                [str(ev.get("service") or "TGS"), str(ev.get("cipher") or "rc4")],
+                "Abnormal Kerberos TGS service ticket request pattern indicates Kerberoasting.",
+                "Reset affected service account credentials and restrict TGS access.",
+            )
+        elif behavior in ("ssh_brute_force", "rdp_brute_force"):
+            matched = (
+                0.93,
+                [behavior, f"attempts={ev.get('attempts_in_window') or ev.get('rdp_attempts_60s') or 4}"],
+                f"Repeated failed remote authentication burst confirms {behavior}.",
+                "Block brute-forcing source IP and enforce MFA/account lockout.",
+            )
+        elif behavior in ("dns_amplification_dos", "dns_fast_flux_c2", "cryptojacking_mining", "cryptojacking_stratum"):
+            matched = (
+                0.92,
+                [behavior, str(ev.get("query") or ev.get("dst_ip") or ev.get("dst_port") or "")],
+                f"High-confidence network telemetry confirms {behavior}.",
+                "Block malicious destination and investigate originating host.",
             )
 
         if matched is not None:

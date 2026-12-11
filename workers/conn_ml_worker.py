@@ -38,6 +38,7 @@ _MULTICAST_NOISE_IPS = frozenset({"224.0.0.251", "239.255.255.250", "255.255.255
 _ROUTINE_OUTBOUND_PORTS = frozenset({53, 80, 123, 443, 465, 587, 853, 993, 995, 5222, 5223, 5228})
 _ROUTINE_OUTBOUND_SERVICES = frozenset({"ssl", "quic", "dns", "ntp"})
 _OUTBOUND_FP_LABELS = frozenset({"Reconnaissance", "Lateral_Movement", "Brute_Force", "Web_Exploitation"})
+_MINING_PORTS = frozenset({3333, 4444, 5555, 7777, 14433, 14444, 45700})
 
 
 def _is_private_to_public(orig_h: str, resp_h: str) -> bool:
@@ -68,6 +69,8 @@ def _behavior_soc_label(behavioral_findings: list[dict[str, Any]]) -> tuple[str,
         soc_label = "DoS_DDoS"
     elif behavior == "asymmetric_data_exfiltration":
         soc_label = "Exfiltration"
+    elif behavior == "cryptojacking_stratum":
+        soc_label = "Cryptojacking"
     elif behavior == "non_http_connection_burst":
         soc_label = "DoS_DDoS" if mitre_id == "T1499" else "C2_Beaconing"
     else:
@@ -153,8 +156,34 @@ class ConnMlWorker:
         resp_bytes = safe_float(conn_rec.get("resp_bytes"), 0.0)
         service_lower = str(conn_rec.get("service") or "").strip().lower()
         dur = safe_float(conn_rec.get("duration"), 0.0)
-        total_pkts = safe_int(conn_rec.get("orig_pkts"), 0) + safe_int(conn_rec.get("resp_pkts"), 0)
+        orig_pkts_cnt = safe_int(conn_rec.get("orig_pkts"), 0)
+        total_pkts = orig_pkts_cnt + safe_int(conn_rec.get("resp_pkts"), 0)
         pps = total_pkts / max(dur, 0.001)
+
+        # Stratum cryptojacking flow heuristic (long-lived bidirectional mining pool channel)
+        if (
+            resp_p in _MINING_PORTS
+            and str(conn_rec.get("proto") or "tcp").lower() == "tcp"
+            and dur >= 10.0
+            and orig_bytes >= 100.0
+            and resp_bytes >= 100.0
+            and orig_pkts_cnt >= 6
+        ):
+            behavioral_findings.append(
+                {
+                    "behavior": "cryptojacking_stratum",
+                    "score": 40,
+                    "confidence": 0.91,
+                    "mitre": "T1496",
+                    "evidence": {
+                        "dst_ip": resp_h,
+                        "dst_port": resp_p,
+                        "duration": dur,
+                        "orig_bytes": orig_bytes,
+                        "resp_bytes": resp_bytes,
+                    },
+                }
+            )
         xgb_label_eff = xgb_label
         if xgb_label_eff != "Benign":
             if confidence < 0.65 and not behavioral_findings and payload_score == 0:
@@ -238,6 +267,12 @@ class ConnMlWorker:
             not behavior_names
             and (resp_p in _HTTP_PORTS or service_lower == "http")
             and self.correlator.has_recent_http_alert(orig_h, resp_h)
+        ):
+            return None
+        if (
+            not behavior_names
+            and (resp_p in (53, 5354) or service_lower == "dns")
+            and self.correlator.has_recent_dns_alert(orig_h, resp_h)
         ):
             return None
 

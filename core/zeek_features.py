@@ -10,6 +10,7 @@ feature vectors.
 
 from __future__ import annotations
 
+import ipaddress
 import math
 from collections import Counter, defaultdict, deque
 from typing import Any, Mapping
@@ -404,3 +405,147 @@ def extract_dns_vector(
         nxdomain_ratio_60s=nxdomain_ratio_60s,
     )
     return [feats[col] for col in DNS_12_FEATURES]
+
+
+# =====================================================================
+# SSL / TLS Features (Pillar 1)
+# =====================================================================
+
+SSL_4_CLASSES: list[str] = [
+    "Benign",
+    "Malicious_TLS_C2",
+    "SelfSigned_Cert_Anomaly",
+    "Suspicious_SNI_DoH",
+]
+
+SSL_12_FEATURES: list[str] = [
+    "sni_len",
+    "sni_entropy",
+    "sni_digit_ratio",
+    "sni_is_ip_or_empty",
+    "is_self_signed",
+    "is_cert_error",
+    "is_known_bad_ja3",
+    "is_old_tls",
+    "is_doh_resolver",
+    "is_mining_sni",
+    "ja4_alpn_missing",
+    "dst_port_nonstandard_tls",
+]
+
+KNOWN_MALICIOUS_JA3: dict[str, str] = {
+    "72a589da586844d7f0818ce684948eea": "CobaltStrike_Beacon",
+    "a0e9f5d64349fb13191bc781f81f42e1": "Metasploit_Meterpreter",
+    "51c64c77e60f3980eea90869b68c58a8": "Sliver_C2_Go",
+    "6734f37431670b3ab4292b8f60f29984": "TrickBot_C2",
+    "e7d705a3286e19ea42f587b344ee6865": "Empire_Agent",
+    "4d7a28d6f2263ed61de88ca66eb011e3": "QakBot_TLS",
+    "3b5074b1b5d032e5620f69f9f700ff0e": "AsyncRAT_Client",
+    "839bbe3ed07fed922ded5aaf714d6842": "Dridex_C2",
+}
+
+KNOWN_DOH_HOSTS: frozenset[str] = frozenset({
+    "dns.google",
+    "dns.google.com",
+    "cloudflare-dns.com",
+    "mozilla.cloudflare-dns.com",
+    "1dot1dot1dot1.cloudflare-dns.com",
+    "dns.quad9.net",
+    "doh.opendns.com",
+    "doh.cleanbrowsing.org",
+    "dns.nextdns.io",
+    "dns.adguard-dns.com",
+})
+
+KNOWN_MINING_DOMAINS: tuple[str, ...] = (
+    "minexmr",
+    "xmrpool",
+    "nanopool",
+    "supportxmr",
+    "hashvault",
+    "f2pool",
+    "c3pool",
+    "nicehash",
+    "ethermine",
+    "moneroocean",
+    "herominers",
+    "2miners",
+    "cryptonight",
+    "pool.minergate",
+)
+
+
+def is_mining_domain(domain: str) -> bool:
+    d = str(domain or "").strip().strip(".").lower()
+    if not d or "." not in d:
+        return False
+    return any(tok in d for tok in KNOWN_MINING_DOMAINS)
+
+
+def is_doh_domain(domain: str) -> bool:
+    d = str(domain or "").strip().strip(".").lower()
+    if not d:
+        return False
+    return d in KNOWN_DOH_HOSTS or any(d.endswith(f".{h}") for h in KNOWN_DOH_HOSTS)
+
+
+def _is_ip_literal(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def extract_ssl_features(record: Mapping[str, Any]) -> dict[str, float]:
+    """Extract the 12 Zeek ssl.log TLS/JA3/JA4/cert features."""
+    sni = str(record.get("server_name") or "").strip().strip(".").lower()
+    if sni in ("-", "(empty)"):
+        sni = ""
+    sni_body = "".join(p for p in sni.split(".") if p)
+    digits = sum(1 for c in sni_body if c.isdigit())
+
+    val_status = str(record.get("validation_status") or "").strip().lower()
+    if val_status in ("-", "(empty)"):
+        val_status = ""
+    is_self_signed = 1.0 if ("self signed" in val_status or "self-signed" in val_status) else 0.0
+    is_cert_error = 1.0 if (
+        val_status
+        and val_status != "ok"
+        and any(k in val_status for k in ("self", "expired", "unable to get local issuer", "hostname", "invalid", "untrusted"))
+    ) else 0.0
+
+    ja3 = str(record.get("ja3") or "").strip().lower()
+    is_known_bad_ja3 = 1.0 if ja3 in KNOWN_MALICIOUS_JA3 else 0.0
+
+    version = str(record.get("version") or "").strip().upper()
+    is_old_tls = 1.0 if version in ("TLSV10", "TLSV11", "SSLV3", "SSLV2") else 0.0
+
+    ja4 = str(record.get("ja4") or "").strip().lower()
+    ja4_prefix = ja4.split("_", 1)[0] if ja4 else ""
+    # In JA4, last 2 chars before '_' are ALPN (00 when missing)
+    ja4_alpn_missing = 1.0 if (ja4_prefix.endswith("00") and len(ja4_prefix) >= 10) else 0.0
+
+    resp_p = safe_int(record.get("id.resp_p") or record.get("dst_port"), 443)
+    dst_port_nonstandard_tls = 1.0 if resp_p not in (443, 465, 587, 636, 853, 993, 995, 8443) else 0.0
+
+    return {
+        "sni_len": float(len(sni)),
+        "sni_entropy": float(_shannon_entropy(sni_body)),
+        "sni_digit_ratio": float(digits / max(len(sni_body), 1)),
+        "sni_is_ip_or_empty": 1.0 if (not sni or _is_ip_literal(sni)) else 0.0,
+        "is_self_signed": is_self_signed,
+        "is_cert_error": is_cert_error,
+        "is_known_bad_ja3": is_known_bad_ja3,
+        "is_old_tls": is_old_tls,
+        "is_doh_resolver": 1.0 if is_doh_domain(sni) else 0.0,
+        "is_mining_sni": 1.0 if is_mining_domain(sni) else 0.0,
+        "ja4_alpn_missing": ja4_alpn_missing,
+        "dst_port_nonstandard_tls": dst_port_nonstandard_tls,
+    }
+
+
+def extract_ssl_vector(record: Mapping[str, Any]) -> list[float]:
+    """Return ordered list matching SSL_12_FEATURES."""
+    feats = extract_ssl_features(record)
+    return [feats[col] for col in SSL_12_FEATURES]

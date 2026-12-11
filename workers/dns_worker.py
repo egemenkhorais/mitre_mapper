@@ -9,6 +9,7 @@ raises alerts for DNS tunneling / DGA botnets.
 
 from __future__ import annotations
 
+import ipaddress
 import sys
 import threading
 import time
@@ -29,11 +30,17 @@ from core.event_bus import (
     RedisStreamBus,
 )
 from core.redis_correlator import RedisCorrelator
-from core.zeek_features import DNS_12_FEATURES, extract_dns_vector, safe_float
+from core.zeek_features import DNS_12_FEATURES, extract_dns_vector, is_mining_domain, safe_float
 
 DEFAULT_DNS_MODEL = BASE_DIR / "models" / "dns_zeek_detector_v2.joblib"
 CONSUMER_GROUP = "cg:dns"
 ALERT_CONFIDENCE_THRESHOLD = 0.78
+
+_AMP_QTYPES = frozenset({"ANY", "DNSKEY", "RRSIG"})
+_CDN_FLUX_ALLOWLIST = (
+    ".cloudfront.net", ".akamaiedge.net", ".akadns.net", ".googleapis.com",
+    ".fastly.net", ".edgekey.net", ".azureedge.net", ".amazonaws.com", ".cloudflare.net",
+)
 
 
 def _registrable_domain(fqdn: str) -> str:
@@ -48,8 +55,22 @@ def _is_local_discovery_query(query: str) -> bool:
     return q.endswith((".local", ".arpa", ".lan", ".home", ".internal"))
 
 
+def _extract_ip_answers(raw_answers: Any) -> list[str]:
+    if not isinstance(raw_answers, list):
+        return []
+    ips: list[str] = []
+    for item in raw_answers:
+        s = str(item).strip()
+        try:
+            ipaddress.ip_address(s)
+            ips.append(s)
+        except ValueError:
+            continue
+    return ips
+
+
 class DnsWorker:
-    """Stream worker for Zeek dns.log DGA & DNS Tunneling detection."""
+    """Stream worker for Zeek dns.log DGA, Tunneling, Amplification, Fast-Flux & Mining detection."""
 
     def __init__(
         self,
@@ -69,6 +90,16 @@ class DnsWorker:
         self.label_encoder = artifact["label_encoder"]
         self.features = list(artifact.get("features") or DNS_12_FEATURES)
         self.bus.ensure_group(STREAM_ZEEK_DNS, CONSUMER_GROUP)
+
+    def _window_add(self, key: str, member: str, ts: float, window_sec: int = 60) -> list[str]:
+        cutoff = ts - window_sec
+        pipe = self.correlator.redis.pipeline()
+        pipe.zadd(key, {member: ts})
+        pipe.zremrangebyscore(key, "-inf", f"({cutoff}")
+        pipe.zrange(key, 0, -1)
+        pipe.expire(key, max(120, window_sec * 2))
+        _, _, members, _ = pipe.execute()
+        return [str(m) for m in (members or [])]
 
     def process_one(self, dns_rec: Mapping[str, Any]) -> str | None:
         query = str(dns_rec.get("query") or "").strip().lower()
@@ -105,32 +136,87 @@ class DnsWorker:
         pred_dict = {"label": pred_label, "confidence": round(pred_conf, 4)}
         self.correlator.store_dns_evidence(uid, dns_evidence, pred_dict)
 
-        if pred_label not in ("DGA_Botnet", "DNS_Tunneling_Exfil") or pred_conf < self.confidence_threshold:
-            return None
+        soc_label: str | None = None
+        behavior_name: str | None = None
+        mitre_id: str | None = None
+        dedup_target: str | None = None
+        dedup_cat: str | None = None
+        extra_evidence: dict[str, Any] = {}
+
+        # Rule A: Cryptojacking Mining Pool DNS
+        if is_mining_domain(query):
+            soc_label = "Cryptojacking"
+            behavior_name = "cryptojacking_mining"
+            mitre_id = "T1496"
+            pred_label = "Cryptojacking_Mining"
+            pred_conf = max(pred_conf, 0.96)
+            dedup_target = _registrable_domain(query)
+            dedup_cat = "dns:mining"
+
+        # Rule B: DNS Amplification / Reflection (ANY/DNSKEY/RRSIG bursts)
+        elif qtype_name.upper() in _AMP_QTYPES:
+            amp_hits = self._window_add(f"zeek:win:dns_amp:{orig_h}", f"{uid or ts}|{query[:40]}", ts, 60)
+            ans_list = dns_rec.get("answers") if isinstance(dns_rec.get("answers"), list) else []
+            if len(amp_hits) >= 4 or len(ans_list) >= 5:
+                soc_label = "DoS_DDoS"
+                behavior_name = "dns_amplification_dos"
+                mitre_id = "T1498.002"
+                pred_label = "DNS_Amplification"
+                pred_conf = max(pred_conf, 0.92)
+                dedup_target = resp_h
+                dedup_cat = "dns:amp"
+                extra_evidence = {"amp_queries_60s": len(amp_hits), "answer_count": len(ans_list)}
+
+        # Rule C: Fast-Flux C2 (low TTL + >= 5 distinct IPs for non-CDN domain)
+        if soc_label is None and not query.endswith(_CDN_FLUX_ALLOWLIST):
+            ans_ips = _extract_ip_answers(dns_rec.get("answers"))
+            raw_ttls = dns_rec.get("TTLs") if isinstance(dns_rec.get("TTLs"), list) else []
+            ttls = [safe_float(t, 9999.0) for t in raw_ttls if t is not None]
+            min_ttl = min(ttls) if ttls else 9999.0
+            if ans_ips and min_ttl <= 120.0:
+                flux_members = []
+                for ip in ans_ips:
+                    flux_members = self._window_add(f"zeek:win:dns_flux:{query}", ip, ts, 120)
+                if len(set(flux_members)) >= 5:
+                    soc_label = "C2_Beaconing"
+                    behavior_name = "dns_fast_flux_c2"
+                    mitre_id = "T1568.001"
+                    pred_label = "DNS_FastFlux_C2"
+                    pred_conf = max(pred_conf, 0.91)
+                    dedup_target = query[:64]
+                    dedup_cat = "dns:fast_flux"
+                    extra_evidence = {"min_ttl": min_ttl, "distinct_ips_120s": len(set(flux_members))}
+
+        # Rule D: Existing ML DGA_Botnet / DNS_Tunneling_Exfil
+        if soc_label is None:
+            if pred_label not in ("DGA_Botnet", "DNS_Tunneling_Exfil") or pred_conf < self.confidence_threshold:
+                return None
+            if pred_label == "DGA_Botnet":
+                soc_label = "C2_Beaconing"
+                behavior_name = "dga_domain_generation"
+                mitre_id = "T1568.002"
+                dedup_target = "dga_burst"
+            else:
+                soc_label = "Exfiltration"
+                behavior_name = "dns_tunneling_exfiltration"
+                mitre_id = "T1048.003"
+                dedup_target = _registrable_domain(query)
+            dedup_cat = f"dns:{pred_label}"
 
         if self.correlator.is_uid_alerted(uid):
             return None
 
-        base_dom = _registrable_domain(query)
-        if self.correlator.should_suppress_burst(orig_h, base_dom, f"dns:{pred_label}"):
+        if self.correlator.should_suppress_burst(orig_h, dedup_target or _registrable_domain(query), dedup_cat or f"dns:{pred_label}"):
             return None
 
-        if pred_label == "DGA_Botnet":
-            soc_label = "C2_Beaconing"
-            behavior_name = "dga_domain_generation"
-            mitre_id = "T1568.002"
-        else:
-            soc_label = "Exfiltration"
-            behavior_name = "dns_tunneling_exfiltration"
-            mitre_id = "T1048.003"
-
+        ev_payload = {**dns_evidence, **extra_evidence}
         behavioral_findings = [
             {
                 "behavior": behavior_name,
                 "score": 38,
                 "confidence": round(pred_conf, 3),
                 "mitre": mitre_id,
-                "evidence": dns_evidence,
+                "evidence": ev_payload,
             }
         ]
         corr_summary = correlate(
@@ -155,11 +241,12 @@ class DnsWorker:
             conn_or_record=merged_rec,
             correlation_summary=corr_summary,
             behavioral_findings=behavioral_findings,
-            source_activity={"nxdomain_ratio_60s": nxd_ratio},
-            dns_evidence=dns_evidence,
+            source_activity={"nxdomain_ratio_60s": nxd_ratio, **extra_evidence},
+            dns_evidence=ev_payload,
             retained_reason=f"zeek_dns_{pred_label}",
         )
         self.correlator.mark_uid_alerted(uid, alert_id)
+        self.correlator.mark_dns_source_alerted(orig_h, resp_h)
         self.bus.publish(STREAM_PENDING_VALIDATION, {"alert_id": alert_id})
         q_len = self.bus.pending_count(STREAM_PENDING_VALIDATION, "cg:llm")
         print(

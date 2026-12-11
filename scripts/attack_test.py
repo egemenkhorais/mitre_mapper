@@ -64,6 +64,11 @@ SCENARIO_PORT_RANGES = {
     12: (47200, 47499, "141.98.11.77"),
     13: (47500, 47799, "91.132.147.205"),
     14: (47800, 47999, "198.98.57.12"),
+    22: (50100, 50399, "185.191.171.12"),
+    23: (50400, 50699, "45.134.26.189"),
+    24: (50700, 50999, "91.241.19.84"),
+    25: (51000, 51299, "194.169.175.41"),
+    26: (51300, 51599, "185.129.62.203"),
 }
 
 _port_cursors = {
@@ -363,6 +368,45 @@ def scenario_14_privilege_escalation_jwt():
     )
 
 
+def scenario_22_xxe():
+    ip = SCENARIO_PORT_RANGES[22][2]
+    body = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><user>&xxe;</user>'
+    print(f"\n[Senaryo 22] XML External Entity (XXE) Injection | Saldırgan IP: {ip}")
+    status = send_simulated_http(22, "POST", "/api/diagnostics", body=body)
+    print(f"  -> Yanıt : HTTP {status} | Beklenen: Layer-2 xxe + MITRE T1190")
+
+
+def scenario_23_deserialization():
+    ip = SCENARIO_PORT_RANGES[23][2]
+    body = 'payload=rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcAUH2sHDFmDRAwACRgAKbG9hZEZhY3Rvcg=='
+    print(f"\n[Senaryo 23] Insecure Deserialization Gadget | Saldırgan IP: {ip}")
+    status = send_simulated_http(23, "POST", "/api/diagnostics", body=body)
+    print(f"  -> Yanıt : HTTP {status} | Beklenen: Layer-2 deserialization + MITRE T1190")
+
+
+def scenario_24_webshell_c2():
+    ip = SCENARIO_PORT_RANGES[24][2]
+    print(f"\n[Senaryo 24] Web Shell C2 Backdoor Probe | Saldırgan IP: {ip}")
+    status = send_simulated_http(24, "GET", "/uploads/c99.php?cmd=whoami")
+    print(f"  -> Yanıt : HTTP {status} | Beklenen: Layer-2 webshell_c2 + MITRE T1505.003")
+
+
+def scenario_25_malicious_file_upload():
+    ip = SCENARIO_PORT_RANGES[25][2]
+    body = 'Content-Disposition: form-data; name="file"; filename="backdoor.php"\r\n\r\n<?php system($_GET["c"]); ?>'
+    print(f"\n[Senaryo 25] Malicious Executable File Upload | Saldırgan IP: {ip}")
+    status = send_simulated_http(25, "POST", "/api/upload", body=body)
+    print(f"  -> Yanıt : HTTP {status} | Beklenen: Layer-2 malicious_file_upload + MITRE T1190")
+
+
+def scenario_26_api_graphql_abuse():
+    ip = SCENARIO_PORT_RANGES[26][2]
+    body = '{"query":"query IntrospectionQuery { __schema { types { name fields { name } } } }"}'
+    print(f"\n[Senaryo 26] API / GraphQL Introspection & Mass-Assignment | Saldırgan IP: {ip}")
+    status = send_simulated_http(26, "POST", "/api/diagnostics", body=body)
+    print(f"  -> Yanıt : HTTP {status} | Beklenen: Layer-2 api_graphql_abuse + MITRE T1190")
+
+
 SCENARIOS = {
     1: ("SQL Injection (SQLi)", "web", scenario_1_sqli),
     2: ("Cross-Site Scripting (XSS)", "web", scenario_2_xss),
@@ -378,6 +422,11 @@ SCENARIOS = {
     12: ("HTTP Application-Layer DoS Flood", "impact", scenario_12_http_app_dos_flood),
     13: ("Data Exfiltration / Dump Upload", "exfil", scenario_13_data_exfiltration_upload),
     14: ("Privilege Escalation / JWT Bypass", "auth", scenario_14_privilege_escalation_jwt),
+    22: ("XML External Entity (XXE)", "web", scenario_22_xxe),
+    23: ("Insecure Deserialization", "web", scenario_23_deserialization),
+    24: ("Web Shell C2 Backdoor", "web", scenario_24_webshell_c2),
+    25: ("Malicious File Upload", "web", scenario_25_malicious_file_upload),
+    26: ("API / GraphQL Abuse", "web", scenario_26_api_graphql_abuse),
 }
 
 

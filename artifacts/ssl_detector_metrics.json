@@ -1,0 +1,59 @@
+{
+  "schema_version": "ssl_zeek_v2",
+  "total_samples": 13500,
+  "train_samples": 10800,
+  "test_samples": 2700,
+  "classes": [
+    "Benign",
+    "Malicious_TLS_C2",
+    "SelfSigned_Cert_Anomaly",
+    "Suspicious_SNI_DoH"
+  ],
+  "features": [
+    "sni_len",
+    "sni_entropy",
+    "sni_digit_ratio",
+    "sni_is_ip_or_empty",
+    "is_self_signed",
+    "is_cert_error",
+    "is_known_bad_ja3",
+    "is_old_tls",
+    "is_doh_resolver",
+    "is_mining_sni",
+    "ja4_alpn_missing",
+    "dst_port_nonstandard_tls"
+  ],
+  "train_seconds": 0.34,
+  "holdout_accuracy": 0.9933,
+  "holdout_macro_f1": 0.9935,
+  "benign_fpr": 0.0127,
+  "local_benign_ssl_total": 18,
+  "local_benign_ssl_fp": 1,
+  "single_row_latency_ms": 0.119,
+  "per_class": {
+    "Benign": {
+      "precision": 0.9963,
+      "recall": 0.9873,
+      "f1": 0.9918,
+      "support": 1100
+    },
+    "Malicious_TLS_C2": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 600
+    },
+    "SelfSigned_Cert_Anomaly": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 500
+    },
+    "Suspicious_SNI_DoH": {
+      "precision": 0.9725,
+      "recall": 0.992,
+      "f1": 0.9822,
+      "support": 500
+    }
+  }
+}

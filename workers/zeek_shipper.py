@@ -26,11 +26,13 @@ from core.event_bus import (
     STREAM_ZEEK_CONN,
     STREAM_ZEEK_DNS,
     STREAM_ZEEK_HTTP,
+    STREAM_ZEEK_PROTO,
+    STREAM_ZEEK_SSL,
     RedisStreamBus,
 )
 
 SIMULATED_PORT_MIN = 44000
-SIMULATED_PORT_MAX = 50100
+SIMULATED_PORT_MAX = 51600
 SIMULATED_ATTACKER_RANGES = (
     (44000, 44300, "185.220.101.46"),
     (44300, 44600, "45.155.205.233"),
@@ -53,6 +55,11 @@ SIMULATED_ATTACKER_RANGES = (
     (49200, 49500, "109.206.240.15"),
     (49500, 49800, "185.234.217.91"),
     (49800, 50100, "91.215.85.140"),
+    (50100, 50400, "185.191.171.12"),
+    (50400, 50700, "45.134.26.189"),
+    (50700, 51000, "91.241.19.84"),
+    (51000, 51300, "194.169.175.41"),
+    (51300, 51600, "185.129.62.203"),
 )
 _LOOPBACK = ("127.0.0.1", "::1")
 _IGNORED_PORTS = (6379, 11434)
@@ -116,6 +123,13 @@ LOG_STREAM_MAP: dict[str, str] = {
     "conn.log": STREAM_ZEEK_CONN,
     "http.log": STREAM_ZEEK_HTTP,
     "dns.log": STREAM_ZEEK_DNS,
+    "ssl.log": STREAM_ZEEK_SSL,
+    "ssh.log": STREAM_ZEEK_PROTO,
+    "smb_mapping.log": STREAM_ZEEK_PROTO,
+    "smb_files.log": STREAM_ZEEK_PROTO,
+    "kerberos.log": STREAM_ZEEK_PROTO,
+    "rdp.log": STREAM_ZEEK_PROTO,
+    "arp.log": STREAM_ZEEK_PROTO,
 }
 
 
@@ -140,6 +154,8 @@ def ship_directory_once(log_dir: Path | str, bus: RedisStreamBus) -> dict[str, i
                 record = normalize_zeek_record(record)
                 if record is None:
                     continue
+                if stream_name == STREAM_ZEEK_PROTO:
+                    record["_proto_log"] = filename.removesuffix(".log")
                 bus.publish(stream_name, record)
                 counts[filename] += 1
     return counts
@@ -234,6 +250,8 @@ def tail_zeek_logs(
                 rec = normalize_zeek_record(rec)
                 if rec is None:
                     continue
+                if stream_name == STREAM_ZEEK_PROTO:
+                    rec["_proto_log"] = filename.removesuffix(".log")
                 bus.publish(stream_name, rec)
                 sent_any = True
         if not sent_any:

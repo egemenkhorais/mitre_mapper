@@ -56,9 +56,11 @@ AGENT_DISABLE_THINKING = True
 # (320 token çıktı sınırında JSON yarım kalıyor) -> zaman tamamen boşa gidiyordu.
 ACTION_PLANNER_MODE = "hybrid"
 PLAYBOOK_TECHNIQUES = {
-    "T1190", "T1189", "T1110", "T1110.001", "T1046",
-    "T1595", "T1595.002", "T1595.003", "T1498", "T1499",
-    "T1041", "T1078", "T1568.002", "T1048.003", "T1071",
+    "T1190", "T1189", "T1110", "T1110.001", "T1110.003", "T1046",
+    "T1595", "T1595.002", "T1595.003", "T1498", "T1498.002", "T1499",
+    "T1041", "T1078", "T1568.001", "T1568.002", "T1048.003", "T1071",
+    "T1071.004", "T1505.003", "T1486", "T1496", "T1550.002", "T1557.002",
+    "T1558.003", "T1558.004", "T1573.002", "T1587.003", "T1021.001", "T1021.002",
 }
 
 # True iken macOS pfctl firewall komutunu simüle eder ve JSON kurallarına yazar (güvenli mod).

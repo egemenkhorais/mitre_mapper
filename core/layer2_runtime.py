@@ -100,17 +100,53 @@ _PRIV_ESC_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# Özgüllük sırası: komut enjeksiyonu / JNDI / SSTI / SQLi / XSS imzaları
+_XXE_REGEX = re.compile(
+    r"(<!DOCTYPE[^>]*\[?\s*<!ENTITY\b|<!ENTITY\s+[%A-Za-z0-9_.-]+\s+(?:SYSTEM|PUBLIC)\s+[\"'](?:file|http|ftp|php|expect)://)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+_DESER_REGEX = re.compile(
+    r"(rO0ABXNy|aced0005|O:\d+:\"[A-Za-z0-9_\\]+\":\d+:\{|__reduce__|yaml\.unsafe_load|!!python/object/(?:apply|new)|"
+    r"System\.Runtime\.Serialization|TypeNameHandling|\$type[\"']\s*:\s*[\"']System\.|java\.lang\.ProcessBuilder)",
+    re.IGNORECASE,
+)
+
+_WEBSHELL_REGEX = re.compile(
+    r"(\b(?:system|passthru|shell_exec|proc_open|popen|exec)\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE)\b"
+    r"|eval\s*\(\s*(?:base64_decode|gzinflate)\s*\("
+    r"|/(?:c99|r57|b374k|webshell|cmdshell|wso)\.(?:php|jsp|asp|aspx)\b"
+    r"|(?:\?|&)(?:cmd|exec|webshell)=(?:whoami|id|uname|cat\+|ls\+|net\+user))",
+    re.IGNORECASE,
+)
+
+_FILE_UPLOAD_REGEX = re.compile(
+    r"(filename\s*=\s*[\"'][^\"']+\.(?:php[3457]?|phtml|phar|jsp[xf]?|jspx|aspx?|ashx|cgi|sh)(?:%00[A-Za-z0-9.]*|\.[A-Za-z]{2,4})?[\"'])",
+    re.IGNORECASE,
+)
+
+_API_GRAPHQL_REGEX = re.compile(
+    r"(\b__schema\b|\b__type\s*\(|\bIntrospectionQuery\b|"
+    r"(?:[\"']?(?:is_?admin|isSuperuser|role|privilege)[\"']?\s*:\s*(?:true|[\"'](?:superadmin|admin|root)[\"']))|"
+    r"(\ba1\s*:\s*\w+.{0,300}?\ba2\s*:\s*\w+.{0,300}?\ba3\s*:\s*\w+))",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Özgüllük sırası: komut enjeksiyonu / JNDI / SSTI / XXE / Deser / WebShell / SQLi / XSS imzaları
 # içlerinde "/etc/shadow" gibi yollar geçse bile path_traversal'dan önce denenir.
 _HEURISTIC_SIGNATURES: tuple[tuple[re.Pattern[str], str, float, str], ...] = (
     (_JNDI_REGEX, "jndi_exploit", 0.97, "Matched Log4Shell / JNDI Injection payload signature"),
+    (_XXE_REGEX, "xxe", 0.96, "Matched XML External Entity (XXE) injection signature"),
+    (_DESER_REGEX, "deserialization", 0.95, "Matched Insecure Deserialization gadget signature"),
     (_SSTI_REGEX, "ssti_rce", 0.95, "Matched Server-Side Template Injection (SSTI) signature"),
     (_SQLI_REGEX, "sql_injection", 0.96, "Matched SQL Injection payload signature"),
     (_XSS_REGEX, "xss", 0.95, "Matched Cross-Site Scripting (XSS) signature"),
     (_CMD_INJECTION_REGEX, "command_injection", 0.94, "Matched Command Injection signature"),
+    (_WEBSHELL_REGEX, "webshell_c2", 0.95, "Matched Web Shell C2 backdoor signature"),
+    (_FILE_UPLOAD_REGEX, "malicious_file_upload", 0.94, "Matched Malicious Executable File Upload signature"),
     (_SSRF_REGEX, "ssrf", 0.95, "Matched Server-Side Request Forgery (SSRF) signature"),
     (_TRAVERSAL_REGEX, "path_traversal", 0.95, "Matched Path Traversal signature"),
     (_PRIV_ESC_REGEX, "privilege_escalation", 0.93, "Matched Privilege Escalation / Auth Bypass signature"),
+    (_API_GRAPHQL_REGEX, "api_graphql_abuse", 0.92, "Matched API / GraphQL Introspection or Mass-Assignment abuse signature"),
 )
 
 

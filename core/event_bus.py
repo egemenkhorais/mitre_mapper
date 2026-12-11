@@ -19,6 +19,8 @@ import redis
 STREAM_ZEEK_CONN = "zeek:conn"
 STREAM_ZEEK_HTTP = "zeek:http"
 STREAM_ZEEK_DNS = "zeek:dns"
+STREAM_ZEEK_SSL = "zeek:ssl"
+STREAM_ZEEK_PROTO = "zeek:proto"
 STREAM_PENDING_VALIDATION = "alerts:pending_validation"
 STREAM_ALERTS_ENRICHED = "alerts:enriched"
 CHANNEL_ALERTS_PUBSUB = "soc:alerts:pubsub"
@@ -27,6 +29,8 @@ ALL_STREAMS: tuple[str, ...] = (
     STREAM_ZEEK_CONN,
     STREAM_ZEEK_HTTP,
     STREAM_ZEEK_DNS,
+    STREAM_ZEEK_SSL,
+    STREAM_ZEEK_PROTO,
     STREAM_PENDING_VALIDATION,
     STREAM_ALERTS_ENRICHED,
 )

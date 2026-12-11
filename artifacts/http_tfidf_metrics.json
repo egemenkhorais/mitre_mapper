@@ -3,74 +3,109 @@
   "sources": {
     "clean_payloads": 998,
     "owasp_crs_yaml": 3852,
-    "templated_benign": 3500
+    "templated_benign": 3800
   },
-  "total_samples": 6650,
-  "train_samples": 5320,
-  "test_samples": 1330,
+  "total_samples": 7876,
+  "train_samples": 6300,
+  "test_samples": 1576,
   "classes": [
+    "api_graphql_abuse",
     "benign",
     "command_injection",
+    "deserialization",
+    "malicious_file_upload",
     "path_traversal",
     "sql_injection",
     "ssrf",
     "ssti_rce",
     "web_attack",
-    "xss"
+    "webshell_c2",
+    "xss",
+    "xxe"
   ],
-  "train_seconds": 1.55,
-  "holdout_accuracy": 0.9526,
-  "holdout_macro_f1": 0.9388,
+  "train_seconds": 2.34,
+  "holdout_accuracy": 0.9797,
+  "holdout_macro_f1": 0.9795,
   "benign_fpr": 0.0,
-  "single_row_latency_ms": 0.327,
+  "single_row_latency_ms": 0.334,
   "per_class": {
+    "api_graphql_abuse": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 36
+    },
     "benign": {
       "precision": 1.0,
       "recall": 1.0,
       "f1": 1.0,
-      "support": 471
+      "support": 537
     },
     "command_injection": {
-      "precision": 0.956,
-      "recall": 0.8539,
-      "f1": 0.9021,
+      "precision": 0.9605,
+      "recall": 0.9551,
+      "f1": 0.9577,
       "support": 178
     },
+    "deserialization": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 36
+    },
+    "malicious_file_upload": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 36
+    },
     "path_traversal": {
-      "precision": 0.9167,
-      "recall": 0.88,
-      "f1": 0.898,
+      "precision": 0.9796,
+      "recall": 0.96,
+      "f1": 0.9697,
       "support": 50
     },
     "sql_injection": {
-      "precision": 0.854,
-      "recall": 0.9554,
-      "f1": 0.9019,
+      "precision": 0.9434,
+      "recall": 0.9901,
+      "f1": 0.9662,
       "support": 202
     },
     "ssrf": {
       "precision": 1.0,
-      "recall": 0.9444,
-      "f1": 0.9714,
+      "recall": 1.0,
+      "f1": 1.0,
       "support": 36
     },
     "ssti_rce": {
-      "precision": 0.9423,
+      "precision": 0.9761,
       "recall": 0.9684,
-      "f1": 0.9552,
+      "f1": 0.9722,
       "support": 253
     },
     "web_attack": {
-      "precision": 1.0,
-      "recall": 0.8806,
-      "f1": 0.9365,
+      "precision": 0.9254,
+      "recall": 0.9254,
+      "f1": 0.9254,
       "support": 67
     },
+    "webshell_c2": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 36
+    },
     "xss": {
-      "precision": 0.9452,
-      "recall": 0.9452,
-      "f1": 0.9452,
+      "precision": 0.9851,
+      "recall": 0.9041,
+      "f1": 0.9429,
       "support": 73
+    },
+    "xxe": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 36
     }
   },
   "runtime_smoke_check": {

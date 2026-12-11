@@ -118,6 +118,24 @@ class RedisCorrelator:
         )
         self.redis.expire(key, self.uid_ttl_seconds)
 
+    def store_ssl_evidence(
+        self,
+        uid: str,
+        ssl_evidence: Mapping[str, Any],
+        ssl_pred_dict: Mapping[str, Any],
+    ) -> None:
+        if not uid:
+            return
+        key = self._uid_key(uid)
+        self.redis.hset(
+            key,
+            mapping={
+                "ssl": json.dumps(dict(ssl_evidence), ensure_ascii=False, default=str),
+                "ssl_pred": json.dumps(dict(ssl_pred_dict), ensure_ascii=False, default=str),
+            },
+        )
+        self.redis.expire(key, self.uid_ttl_seconds)
+
     def get_uid_bundle(self, uid: str) -> dict[str, Any]:
         if not uid:
             return {"alerted": False}
@@ -126,7 +144,7 @@ class RedisCorrelator:
             "alerted": raw.get("alerted") == "1",
             "alert_id": raw.get("alert_id"),
         }
-        for field in ("conn", "http", "layer2", "dns", "dns_pred"):
+        for field in ("conn", "http", "layer2", "dns", "dns_pred", "ssl", "ssl_pred"):
             val = raw.get(field)
             if isinstance(val, str) and val:
                 try:
@@ -433,6 +451,13 @@ class RedisCorrelator:
     def has_recent_http_alert(self, orig_h: str, resp_h: str) -> bool:
         return bool(self.redis.exists(f"zeek:http_alerted:{orig_h}:{resp_h}"))
 
+    def mark_dns_source_alerted(self, orig_h: str, resp_h: str, ttl_seconds: int | None = None) -> None:
+        key = f"zeek:dns_alerted:{orig_h}:{resp_h}"
+        self.redis.set(key, "1", ex=int(ttl_seconds or self.dedup_ttl_seconds))
+
+    def has_recent_dns_alert(self, orig_h: str, resp_h: str) -> bool:
+        return bool(self.redis.exists(f"zeek:dns_alerted:{orig_h}:{resp_h}"))
+
     # ----------------------------------------------------------
     # Atomic Alert JSON Persistence (soc_store.py compatible)
     # ----------------------------------------------------------
@@ -480,6 +505,8 @@ class RedisCorrelator:
         layer2: Mapping[str, Any] | None = None,
         http_evidence: Mapping[str, Any] | None = None,
         dns_evidence: Mapping[str, Any] | None = None,
+        ssl_evidence: Mapping[str, Any] | None = None,
+        protocol_evidence: Mapping[str, Any] | None = None,
         top_predictions: list[dict[str, Any]] | None = None,
         retained_reason: str | None = None,
     ) -> tuple[str, Path, dict[str, Any]]:
@@ -513,6 +540,8 @@ class RedisCorrelator:
             packet_count=packet_count,
             flow_telemetry=flow_telemetry,
             dns_evidence=dict(dns_evidence) if dns_evidence else None,
+            ssl_evidence=dict(ssl_evidence) if ssl_evidence else None,
+            protocol_evidence=dict(protocol_evidence) if protocol_evidence else None,
         )
 
         safe_label = re.sub(r"[^A-Za-z0-9_-]+", "_", label).strip("_") or "Unknown"
@@ -548,6 +577,8 @@ class RedisCorrelator:
             "flow_telemetry": flow_telemetry,
             "http_evidence": dict(http_evidence) if http_evidence else None,
             "dns_evidence": dict(dns_evidence) if dns_evidence else None,
+            "ssl_evidence": dict(ssl_evidence) if ssl_evidence else None,
+            "protocol_evidence": dict(protocol_evidence) if protocol_evidence else None,
             "layer2": dict(layer2) if layer2 else None,
             "validation_context": validation_context,
             "threat_validation": {

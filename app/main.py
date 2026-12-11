@@ -65,6 +65,8 @@ from core.event_bus import (
     STREAM_ZEEK_CONN,
     STREAM_ZEEK_DNS,
     STREAM_ZEEK_HTTP,
+    STREAM_ZEEK_PROTO,
+    STREAM_ZEEK_SSL,
     RedisStreamBus,
 )
 from correlation_engine import correlate
@@ -229,6 +231,60 @@ FAST_MITRE_MAP: dict[str, dict[str, str]] = {
         "technique_id": "T1071",
         "technique_name": "Application Layer Protocol (Ransomware C2 / Extortion)",
         "tactic": "Command and Control",
+        "visibility_tier": "flow_visible",
+    },
+    "xxe": {
+        "technique_id": "T1190",
+        "technique_name": "Exploit Public-Facing Application (XXE Injection)",
+        "tactic": "Initial Access",
+        "visibility_tier": "content_visible",
+    },
+    "deserialization": {
+        "technique_id": "T1190",
+        "technique_name": "Exploit Public-Facing Application (Insecure Deserialization)",
+        "tactic": "Initial Access",
+        "visibility_tier": "content_visible",
+    },
+    "webshell_c2": {
+        "technique_id": "T1505.003",
+        "technique_name": "Server Software Component: Web Shell",
+        "tactic": "Persistence",
+        "visibility_tier": "content_visible",
+    },
+    "malicious_file_upload": {
+        "technique_id": "T1190",
+        "technique_name": "Exploit Public-Facing Application (Malicious Upload)",
+        "tactic": "Initial Access",
+        "visibility_tier": "content_visible",
+    },
+    "api_graphql_abuse": {
+        "technique_id": "T1190",
+        "technique_name": "Exploit Public-Facing Application (API/GraphQL Abuse)",
+        "tactic": "Initial Access",
+        "visibility_tier": "content_visible",
+    },
+    "Cryptojacking": {
+        "technique_id": "T1496",
+        "technique_name": "Resource Hijacking (Cryptojacking)",
+        "tactic": "Impact",
+        "visibility_tier": "flow_visible",
+    },
+    "ARP_Spoofing_MITM": {
+        "technique_id": "T1557.002",
+        "technique_name": "Adversary-in-the-Middle: ARP Cache Poisoning",
+        "tactic": "Credential Access",
+        "visibility_tier": "flow_visible",
+    },
+    "Impact_Ransomware": {
+        "technique_id": "T1486",
+        "technique_name": "Data Encrypted for Impact (Ransomware)",
+        "tactic": "Impact",
+        "visibility_tier": "flow_visible",
+    },
+    "Credential_Access": {
+        "technique_id": "T1558.003",
+        "technique_name": "Steal or Forge Kerberos Tickets: Kerberoasting",
+        "tactic": "Credential Access",
         "visibility_tier": "flow_visible",
     },
 }
@@ -410,7 +466,7 @@ def _run_deep_soc_llm_pipeline(alert_json_path: Path, alert_payload: dict[str, A
 # FASTAPI ENDPOINTS
 # =====================================================================
 class ZeekIngestRequest(BaseModel):
-    log_type: Literal["conn", "http", "dns"]
+    log_type: Literal["conn", "http", "dns", "ssl", "ssh", "smb_mapping", "smb_files", "kerberos", "rdp", "arp"]
     records: list[dict[str, Any]] = Field(default_factory=list, max_length=2000)
 
 
@@ -418,6 +474,13 @@ _ZEEK_INGEST_STREAMS = {
     "conn": STREAM_ZEEK_CONN,
     "http": STREAM_ZEEK_HTTP,
     "dns": STREAM_ZEEK_DNS,
+    "ssl": STREAM_ZEEK_SSL,
+    "ssh": STREAM_ZEEK_PROTO,
+    "smb_mapping": STREAM_ZEEK_PROTO,
+    "smb_files": STREAM_ZEEK_PROTO,
+    "kerberos": STREAM_ZEEK_PROTO,
+    "rdp": STREAM_ZEEK_PROTO,
+    "arp": STREAM_ZEEK_PROTO,
 }
 _LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 _NON_ALERT_JSONS = frozenset(
@@ -455,6 +518,7 @@ async def health_check() -> dict[str, Any]:
         "xgb_zeek_v2": (BASE_DIR / "artifacts" / "xgb_zeek_v2.joblib").is_file(),
         "http_zeek_tfidf_v2": (BASE_DIR / "models" / "http_zeek_tfidf_v2.joblib").is_file(),
         "dns_zeek_detector_v2": (BASE_DIR / "models" / "dns_zeek_detector_v2.joblib").is_file(),
+        "ssl_zeek_detector_v2": (BASE_DIR / "models" / "ssl_zeek_detector_v2.joblib").is_file(),
     }
     redis_health = RedisStreamBus().stream_health()
     return {
@@ -480,7 +544,12 @@ async def ingest_zeek_logs(request: ZeekIngestRequest) -> dict[str, Any]:
     except Exception:
         raise HTTPException(status_code=503, detail="Redis service unavailable.")
 
-    msg_ids = [bus.publish(stream, rec) for rec in request.records]
+    msg_ids = []
+    for rec in request.records:
+        item = dict(rec)
+        if stream == STREAM_ZEEK_PROTO:
+            item["_proto_log"] = request.log_type
+        msg_ids.append(bus.publish(stream, item))
     return {"status": "queued", "stream": stream, "published": len(msg_ids), "last_id": msg_ids[-1] if msg_ids else None}
 
 
