@@ -15,6 +15,8 @@ import math
 from collections import Counter, defaultdict, deque
 from typing import Any, Mapping
 
+import numpy as np
+
 ZEEK_8_CLASSES: list[str] = [
     "Benign",
     "Reconnaissance",
@@ -549,3 +551,23 @@ def extract_ssl_vector(record: Mapping[str, Any]) -> list[float]:
     """Return ordered list matching SSL_12_FEATURES."""
     feats = extract_ssl_features(record)
     return [feats[col] for col in SSL_12_FEATURES]
+
+
+def fast_predict_proba(model: Any, X: np.ndarray) -> np.ndarray:
+    """Fast CPU XGBoost probability inference via Booster.inplace_predict with sklearn fallback."""
+    arr = np.ascontiguousarray(X, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr.reshape(1, -1)
+    if arr.shape[0] == 0:
+        return np.empty((0, 0), dtype=np.float64)
+
+    if hasattr(model, "get_booster"):
+        try:
+            preds = np.asarray(model.get_booster().inplace_predict(arr), dtype=np.float64)
+            if preds.ndim == 1 and preds.shape[0] == arr.shape[0]:
+                preds = np.column_stack([1.0 - preds, preds])
+            if preds.ndim == 2 and preds.shape[0] == arr.shape[0] and np.all(np.isfinite(preds)):
+                return preds
+        except Exception:
+            pass
+    return np.asarray(model.predict_proba(arr), dtype=np.float64)

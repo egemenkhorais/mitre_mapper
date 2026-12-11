@@ -1,0 +1,24 @@
+{$SOC_DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	@api path /api/v1/* /docs* /openapi.json
+	handle @api {
+		reverse_proxy hybrid-inference-api:8000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy soc-dashboard:8765 {
+			flush_interval -1
+		}
+	}
+}

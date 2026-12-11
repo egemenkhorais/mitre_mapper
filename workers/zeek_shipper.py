@@ -28,7 +28,8 @@ from core.event_bus import (
     STREAM_ZEEK_HTTP,
     STREAM_ZEEK_PROTO,
     STREAM_ZEEK_SSL,
-    RedisStreamBus,
+    EventBus,
+    create_event_bus,
 )
 
 SIMULATED_PORT_MIN = 44000
@@ -133,7 +134,10 @@ LOG_STREAM_MAP: dict[str, str] = {
 }
 
 
-def ship_directory_once(log_dir: Path | str, bus: RedisStreamBus) -> dict[str, int]:
+_SHIP_BATCH_SIZE = 128
+
+
+def ship_directory_once(log_dir: Path | str, bus: EventBus) -> dict[str, int]:
     """Read complete Zeek JSON logs from a directory once (for replay / tests)."""
     log_path = Path(log_dir)
     counts: dict[str, int] = {k: 0 for k in LOG_STREAM_MAP}
@@ -142,6 +146,7 @@ def ship_directory_once(log_dir: Path | str, bus: RedisStreamBus) -> dict[str, i
         fp_path = log_path / filename
         if not fp_path.is_file():
             continue
+        batch: list[dict[str, Any]] = []
         with fp_path.open("r", encoding="utf-8", errors="ignore") as fp:
             for line in fp:
                 line = line.strip()
@@ -156,8 +161,13 @@ def ship_directory_once(log_dir: Path | str, bus: RedisStreamBus) -> dict[str, i
                     continue
                 if stream_name == STREAM_ZEEK_PROTO:
                     record["_proto_log"] = filename.removesuffix(".log")
-                bus.publish(stream_name, record)
+                batch.append(record)
                 counts[filename] += 1
+                if len(batch) >= _SHIP_BATCH_SIZE:
+                    bus.publish_batch(stream_name, batch)
+                    batch.clear()
+        if batch:
+            bus.publish_batch(stream_name, batch)
     return counts
 
 
@@ -220,12 +230,12 @@ class _RotatingJsonTailer:
 
 def tail_zeek_logs(
     log_dir: Path | str,
-    bus: RedisStreamBus,
+    bus: EventBus,
     stop_event: threading.Event | None = None,
     poll_interval: float = 0.2,
     from_beginning: bool = True,
 ) -> None:
-    """Continuously tail conn.log, http.log, and dns.log into Redis Streams."""
+    """Continuously tail Zeek JSON logs into the configured EventBus."""
     base = Path(log_dir)
     base.mkdir(parents=True, exist_ok=True)
     tailers = {name: _RotatingJsonTailer(base / name) for name in LOG_STREAM_MAP}
@@ -246,13 +256,20 @@ def tail_zeek_logs(
         for filename, tailer in tailers.items():
             stream_name = LOG_STREAM_MAP[filename]
             recs = tailer.read_new_records()
+            batch: list[dict[str, Any]] = []
             for rec in recs:
                 rec = normalize_zeek_record(rec)
                 if rec is None:
                     continue
                 if stream_name == STREAM_ZEEK_PROTO:
                     rec["_proto_log"] = filename.removesuffix(".log")
-                bus.publish(stream_name, rec)
+                batch.append(rec)
+                if len(batch) >= _SHIP_BATCH_SIZE:
+                    bus.publish_batch(stream_name, batch)
+                    batch.clear()
+                    sent_any = True
+            if batch:
+                bus.publish_batch(stream_name, batch)
                 sent_any = True
         if not sent_any:
             stop.wait(poll_interval)
@@ -295,7 +312,7 @@ def main() -> None:
     parser.add_argument("--spawn-zeek-interface", default=None, help="Optionally spawn zeek -C -i <iface> zeek/local.zeek")
     args = parser.parse_args()
 
-    bus = RedisStreamBus(redis_url=args.redis_url)
+    bus = create_event_bus(redis_url=args.redis_url)
     zeek_proc = None
 
     try:

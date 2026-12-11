@@ -19,17 +19,21 @@ import threading
 import time
 from pathlib import Path
 
+import redis
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from core.event_bus import RedisStreamBus
+from core.event_bus import RedisStreamBus, create_event_bus
 from core.redis_correlator import RedisCorrelator
 from core.threat_validator import VALIDATOR_MODEL, warm_up_validator
 from workers.conn_ml_worker import ConnMlWorker
 from workers.dns_worker import DnsWorker
+from workers.honeypot_worker import DynamicHoneypotWorker
 from workers.http_payload_worker import HttpPayloadWorker
 from workers.llm_validator_worker import LlmValidatorWorker
+from workers.opensearch_sink import OpenSearchSinkWorker
 from workers.protocol_worker import ProtocolSecurityWorker
 from workers.ssl_worker import SslTlsWorker
 from workers.zeek_shipper import spawn_zeek_capture, tail_zeek_logs
@@ -44,13 +48,22 @@ def main() -> None:
     parser.add_argument("--no-dashboard", action="store_true")
     parser.add_argument("--mitre-mode", default=os.getenv("MITRE_MODE", "on_demand"), choices=["on_demand", "auto"])
     parser.add_argument("--skip-warmup", action="store_true", help="Skip initial Ollama model warmup")
+    parser.add_argument("--enable-honeypot", action="store_true", help="Enable opt-in dynamic low-interaction canary ports")
+    parser.add_argument("--honeypot-bind", default=os.getenv("HONEYPOT_BIND_HOST", "127.0.0.1"), help="Bind IP for decoy ports (default 127.0.0.1)")
+    parser.add_argument("--honeypot-rotate-seconds", type=float, default=float(os.getenv("HONEYPOT_ROTATE_SECONDS", "1200")), help="Port rotation interval in seconds")
+    parser.add_argument("--honeypot-count", type=int, default=3, help="Number of simultaneous decoy ports")
+    parser.add_argument("--opensearch-url", default=os.getenv("OPENSEARCH_URL", ""), help="Enable OpenSearch/ES bulk sink when URL is provided")
     args = parser.parse_args()
 
-    bus = RedisStreamBus(redis_url=args.redis_url)
-    bus.client.ping()
-    correlator = RedisCorrelator(bus.client)
+    redis_state_client = redis.Redis.from_url(
+        args.redis_url, decode_responses=True, socket_connect_timeout=3, socket_timeout=5
+    )
+    redis_state_client.ping()
+    bus = create_event_bus(redis_url=args.redis_url, client=redis_state_client, redis_client=redis_state_client)
+    correlator = RedisCorrelator(redis_state_client)
 
-    print(f"[run_all] Connected to Redis: {bus.redis_url}")
+    backend_name = "redis" if isinstance(bus, RedisStreamBus) else "kafka"
+    print(f"[run_all] EventBus={backend_name} | Redis state={args.redis_url}")
     print(f"[run_all] Threat Validator model: {VALIDATOR_MODEL} | MITRE mode: {args.mitre_mode}")
 
     if not args.skip_warmup:
@@ -76,6 +89,23 @@ def main() -> None:
         threading.Thread(target=conn_w.run_forever, args=(stop_event,), name="conn-worker", daemon=True),
         threading.Thread(target=llm_w.run_forever, args=(stop_event,), name="llm-worker", daemon=True),
     ]
+    if args.enable_honeypot:
+        honey_w = DynamicHoneypotWorker(
+            bus,
+            correlator,
+            bind_host=args.honeypot_bind,
+            active_count=args.honeypot_count,
+            rotation_interval_seconds=args.honeypot_rotate_seconds,
+        )
+        threads.append(
+            threading.Thread(target=honey_w.run_forever, args=(stop_event,), name="honeypot-worker", daemon=True)
+        )
+    if args.opensearch_url:
+        os_sink = OpenSearchSinkWorker(bus, opensearch_url=args.opensearch_url)
+        threads.append(
+            threading.Thread(target=os_sink.run_forever, args=(stop_event,), name="opensearch-sink", daemon=True)
+        )
+        print(f"[run_all] OpenSearch sink enabled -> {args.opensearch_url}")
 
     zeek_procs = []
     log_dirs: list[Path] = []

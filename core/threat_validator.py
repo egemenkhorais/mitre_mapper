@@ -11,15 +11,18 @@ Soru artık "bu hangi MITRE tekniği?" değil:
 - live_soc.py (otomatik) ve soc_api.py (dashboard butonu) aynı modülü kullanır.
 """
 
+import hashlib
 import ipaddress
 import json
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 
 try:  # core/ sys.path'te; paket olarak da import edilebilsin
     from prompt_safety import (
@@ -42,6 +45,19 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_URL = os.getenv("OLLAMA_URL", f"{OLLAMA_HOST}/api/chat")
 VALIDATOR_MODEL = os.getenv("SOC_LLM_MODEL", os.getenv("VALIDATOR_MODEL", "qwen35-uncensored:latest"))
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "").strip().lower()
+VALIDATOR_CACHE_TTL = float(os.getenv("VALIDATOR_CACHE_TTL", "60"))
+VALIDATOR_CACHE_MAX = 512
+_VERDICT_CACHE: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+_VERDICT_CACHE_LOCK = threading.Lock()
+
+
+def clear_verdict_cache() -> None:
+    """Clear the bounded TTL verdict cache."""
+    with _VERDICT_CACHE_LOCK:
+        _VERDICT_CACHE.clear()
+
+
 VALIDATOR_TIMEOUT = 120
 VALIDATOR_KEEP_ALIVE = "30m"
 # Çıktı ~55-80 token; 17 tok/s üretim hızında kısa tutmak doğrudan ~2-3 sn kazandırır.
@@ -362,9 +378,18 @@ def context_from_alert(metadata):
 # OLLAMA / OPENAI-COMPATIBLE LLM CLIENT
 # ==========================================================
 
+def _is_azure_endpoint(url: str | None = None, provider: str | None = None) -> bool:
+    prov = (provider if provider is not None else os.getenv("LLM_PROVIDER", LLM_PROVIDER)).strip().lower()
+    target_url = (url if url is not None else OLLAMA_URL).lower()
+    return prov == "azure" or "azure.com" in target_url or "services.ai.azure.com" in target_url
+
+
 def _is_openai_compatible_endpoint():
-    return OLLAMA_URL.rstrip("/").endswith("/chat/completions") or (
-        bool(LLM_API_KEY) and "/v1/" in OLLAMA_URL
+    path_only = OLLAMA_URL.split("?", 1)[0].rstrip("/").lower()
+    return (
+        path_only.endswith("/chat/completions")
+        or _is_azure_endpoint()
+        or (bool(LLM_API_KEY) and "/v1/" in path_only)
     )
 
 
@@ -376,7 +401,10 @@ def _post_chat(payload):
 
     if _is_openai_compatible_endpoint():
         if LLM_API_KEY:
-            headers["Authorization"] = f"Bearer {LLM_API_KEY}"
+            if _is_azure_endpoint():
+                headers["api-key"] = LLM_API_KEY
+            else:
+                headers["Authorization"] = f"Bearer {LLM_API_KEY}"
         options = payload.get("options") or {}
         openai_body = {
             "model": payload.get("model", VALIDATOR_MODEL),
@@ -826,6 +854,13 @@ def _behavioral_fast_path(context, started):
                 f"Repeated failed remote authentication burst confirms {behavior}.",
                 "Block brute-forcing source IP and enforce MFA/account lockout.",
             )
+        elif behavior == "honeypot_interaction":
+            matched = (
+                0.98,
+                [f"profile={ev.get('profile')}", f"port={ev.get('decoy_port')}"],
+                "Direct interaction with dynamic canary honeypot port confirms unauthorized reconnaissance or exploitation.",
+                "Block probing source IP and audit captured canary payload.",
+            )
         elif behavior in ("dns_amplification_dos", "dns_fast_flux_c2", "cryptojacking_mining", "cryptojacking_stratum"):
             matched = (
                 0.92,
@@ -905,14 +940,42 @@ def validate_threat(context):
     return _enforce_injection_floor(result, injection_hits)
 
 
+def _verdict_cache_key(slim_ctx: dict) -> str:
+    raw = json.dumps(
+        {"m": VALIDATOR_MODEL, "u": OLLAMA_URL, "c": slim_ctx},
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def _validate_with_llm(context, started):
+    slim_ctx = _slim_context_for_prompt(context)
+    cache_ttl = float(os.getenv("VALIDATOR_CACHE_TTL", VALIDATOR_CACHE_TTL))
+    cache_key = _verdict_cache_key(slim_ctx) if cache_ttl > 0 else ""
+
+    if cache_key:
+        now_m = time.monotonic()
+        with _VERDICT_CACHE_LOCK:
+            cached = _VERDICT_CACHE.get(cache_key)
+            if cached is not None:
+                exp_ts, cached_res = cached
+                if exp_ts > now_m:
+                    _VERDICT_CACHE.move_to_end(cache_key)
+                    hit = dict(cached_res)
+                    hit["timing"] = {"seconds": round(time.perf_counter() - started, 6)}
+                    hit["cache_hit"] = True
+                    return hit
+                _VERDICT_CACHE.pop(cache_key, None)
+
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + UNTRUSTED_NOTICE},
         {
             "role": "user",
             "content": (
                 "Is this network traffic malicious?\nEvidence:\n"
-                + wrap_untrusted(_slim_context_for_prompt(context))
+                + wrap_untrusted(slim_ctx)
             ),
         },
     ]
@@ -986,7 +1049,7 @@ def _validate_with_llm(context, started):
         )
     )
 
-    return {
+    final_res = {
         **base,
         "status": "completed",
         "reason": "validated",
@@ -997,6 +1060,14 @@ def _validate_with_llm(context, started):
         "reasoning": reasoning,
         "recommended_next_step": next_step,
     }
+    if cache_key:
+        exp = time.monotonic() + cache_ttl
+        with _VERDICT_CACHE_LOCK:
+            _VERDICT_CACHE[cache_key] = (exp, dict(final_res))
+            _VERDICT_CACHE.move_to_end(cache_key)
+            while len(_VERDICT_CACHE) > VALIDATOR_CACHE_MAX:
+                _VERDICT_CACHE.popitem(last=False)
+    return final_res
 
 
 def is_attack_verdict(validation, suspicious_min_confidence=0.80):

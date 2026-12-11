@@ -46,6 +46,7 @@ import joblib
 import json
 import numpy as np
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -64,10 +65,12 @@ from core.event_bus import (
     CHANNEL_ALERTS_PUBSUB,
     STREAM_ZEEK_CONN,
     STREAM_ZEEK_DNS,
+    STREAM_ZEEK_HONEYPOT,
     STREAM_ZEEK_HTTP,
     STREAM_ZEEK_PROTO,
     STREAM_ZEEK_SSL,
     RedisStreamBus,
+    create_event_bus,
 )
 from correlation_engine import correlate
 from layer2_runtime import Layer2PayloadClassifier
@@ -287,6 +290,12 @@ FAST_MITRE_MAP: dict[str, dict[str, str]] = {
         "tactic": "Credential Access",
         "visibility_tier": "flow_visible",
     },
+    "Honeypot_Tripwire": {
+        "technique_id": "T1046",
+        "technique_name": "Dynamic Canary Honeypot Interaction",
+        "tactic": "Discovery",
+        "visibility_tier": "flow_visible",
+    },
 }
 
 
@@ -340,6 +349,32 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
+
+_RAW_CORS_ORIGINS = os.getenv("SOC_CORS_ORIGINS", "http://127.0.0.1:8765,http://localhost:8765")
+_ALLOWED_CORS_ORIGINS = [
+    origin.strip()
+    for origin in _RAW_CORS_ORIGINS.split(",")
+    if origin.strip() and origin.strip() != "*"
+] or ["http://127.0.0.1:8765", "http://localhost:8765"]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_ALLOWED_CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-SOC-Token", "Authorization"],
+)
+
+
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 def _resolve_fast_mitre(label: str, layer2_attack_type: str | None) -> FastMitreMapping:
@@ -466,7 +501,7 @@ def _run_deep_soc_llm_pipeline(alert_json_path: Path, alert_payload: dict[str, A
 # FASTAPI ENDPOINTS
 # =====================================================================
 class ZeekIngestRequest(BaseModel):
-    log_type: Literal["conn", "http", "dns", "ssl", "ssh", "smb_mapping", "smb_files", "kerberos", "rdp", "arp"]
+    log_type: Literal["conn", "http", "dns", "ssl", "ssh", "smb_mapping", "smb_files", "kerberos", "rdp", "arp", "honeypot"]
     records: list[dict[str, Any]] = Field(default_factory=list, max_length=2000)
 
 
@@ -481,6 +516,7 @@ _ZEEK_INGEST_STREAMS = {
     "kerberos": STREAM_ZEEK_PROTO,
     "rdp": STREAM_ZEEK_PROTO,
     "arp": STREAM_ZEEK_PROTO,
+    "honeypot": STREAM_ZEEK_HONEYPOT,
 }
 _LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 _NON_ALERT_JSONS = frozenset(
@@ -536,20 +572,22 @@ async def health_check() -> dict[str, Any]:
 
 @app.post("/api/v1/zeek/ingest", dependencies=[Depends(_require_soc_auth)])
 async def ingest_zeek_logs(request: ZeekIngestRequest) -> dict[str, Any]:
-    """Zeek JSON conn/http/dns kayıtlarını doğrudan Redis Streams'e yayınlar."""
+    """Zeek JSON kayıtlarını doğrudan yapılandırılmış EventBus (Redis/Kafka) hattına yayınlar."""
     stream = _ZEEK_INGEST_STREAMS[request.log_type]
-    bus = RedisStreamBus()
-    try:
-        bus.client.ping()
-    except Exception:
-        raise HTTPException(status_code=503, detail="Redis service unavailable.")
+    bus = create_event_bus()
+    if isinstance(bus, RedisStreamBus):
+        try:
+            bus.client.ping()
+        except Exception:
+            raise HTTPException(status_code=503, detail="Redis service unavailable.")
 
-    msg_ids = []
+    items: list[dict[str, Any]] = []
     for rec in request.records:
         item = dict(rec)
         if stream == STREAM_ZEEK_PROTO:
             item["_proto_log"] = request.log_type
-        msg_ids.append(bus.publish(stream, item))
+        items.append(item)
+    msg_ids = bus.publish_batch(stream, items)
     return {"status": "queued", "stream": stream, "published": len(msg_ids), "last_id": msg_ids[-1] if msg_ids else None}
 
 

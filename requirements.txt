@@ -14,8 +14,9 @@ uvicorn>=0.29.0
 pydantic>=2.6.0
 requests>=2.31.0
 
-# --- Event Bus, Redis Streams & Config ---
+# --- Event Bus, Redis Streams, Kafka & Config ---
 redis>=5.0.0
+kafka-python-ng>=2.2.2
 fakeredis>=2.23.0
 pyyaml>=6.0.1
 

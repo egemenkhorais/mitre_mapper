@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import joblib
 import numpy as np
@@ -27,10 +27,16 @@ from core.correlation_engine import correlate
 from core.event_bus import (
     STREAM_PENDING_VALIDATION,
     STREAM_ZEEK_DNS,
-    RedisStreamBus,
+    EventBus,
 )
 from core.redis_correlator import RedisCorrelator
-from core.zeek_features import DNS_12_FEATURES, extract_dns_vector, is_mining_domain, safe_float
+from core.zeek_features import (
+    DNS_12_FEATURES,
+    extract_dns_vector,
+    fast_predict_proba,
+    is_mining_domain,
+    safe_float,
+)
 
 DEFAULT_DNS_MODEL = BASE_DIR / "models" / "dns_zeek_detector_v2.joblib"
 CONSUMER_GROUP = "cg:dns"
@@ -74,7 +80,7 @@ class DnsWorker:
 
     def __init__(
         self,
-        bus: RedisStreamBus,
+        bus: EventBus,
         correlator: RedisCorrelator,
         model_path: Path | str = DEFAULT_DNS_MODEL,
         confidence_threshold: float = ALERT_CONFIDENCE_THRESHOLD,
@@ -88,6 +94,7 @@ class DnsWorker:
         artifact = joblib.load(model_path)
         self.model = artifact["model"]
         self.label_encoder = artifact["label_encoder"]
+        self._class_labels = [str(v) for v in self.label_encoder.classes_]
         self.features = list(artifact.get("features") or DNS_12_FEATURES)
         self.bus.ensure_group(STREAM_ZEEK_DNS, CONSUMER_GROUP)
 
@@ -101,28 +108,21 @@ class DnsWorker:
         _, _, members, _ = pipe.execute()
         return [str(m) for m in (members or [])]
 
-    def process_one(self, dns_rec: Mapping[str, Any]) -> str | None:
-        query = str(dns_rec.get("query") or "").strip().lower()
-        if _is_local_discovery_query(query):
-            return None
-
-        uid = str(dns_rec.get("uid") or "")
-        orig_h = str(dns_rec.get("id.orig_h") or dns_rec.get("src_ip") or "0.0.0.0")
-        resp_h = str(dns_rec.get("id.resp_h") or dns_rec.get("dst_ip") or "0.0.0.0")
-        qtype_name = str(dns_rec.get("qtype_name") or "A")
-        rcode_name = str(dns_rec.get("rcode_name") or "NOERROR")
-        ts = safe_float(dns_rec.get("ts"), time.time(), non_negative=False)
-
-        nxd_ratio = self.correlator.update_dns_window(orig_h, ts, rcode_name, uid=uid)
-        vec = extract_dns_vector(
-            query=query,
-            qtype_name=qtype_name,
-            rcode_name=rcode_name,
-            nxdomain_ratio_60s=nxd_ratio,
-        )
-        probs = np.asarray(self.model.predict_proba(np.asarray([vec], dtype=np.float32))[0], dtype=float)
+    def _finalize_dns(
+        self,
+        dns_rec: Mapping[str, Any],
+        query: str,
+        uid: str,
+        orig_h: str,
+        resp_h: str,
+        qtype_name: str,
+        rcode_name: str,
+        ts: float,
+        nxd_ratio: float,
+        probs: np.ndarray,
+    ) -> str | None:
         best_idx = int(np.argmax(probs))
-        pred_label = str(self.label_encoder.inverse_transform([best_idx])[0])
+        pred_label = self._class_labels[best_idx]
         pred_conf = float(probs[best_idx])
 
         dns_evidence = {
@@ -267,26 +267,66 @@ class DnsWorker:
         )
         return alert_id
 
-    def run_batch(self, count: int = 32, block_ms: int = 500) -> int:
+    def process_batch(self, records: Sequence[Mapping[str, Any]]) -> list[str | None]:
+        """Vectorized batch DNS classification using inplace_predict."""
+        results: list[str | None] = [None] * len(records)
+        prepared: list[tuple[int, Mapping[str, Any], str, str, str, str, str, str, float, float]] = []
+        vecs: list[list[float]] = []
+
+        for idx, dns_rec in enumerate(records):
+            query = str(dns_rec.get("query") or "").strip().lower()
+            if _is_local_discovery_query(query):
+                continue
+            uid = str(dns_rec.get("uid") or "")
+            orig_h = str(dns_rec.get("id.orig_h") or dns_rec.get("src_ip") or "0.0.0.0")
+            resp_h = str(dns_rec.get("id.resp_h") or dns_rec.get("dst_ip") or "0.0.0.0")
+            qtype_name = str(dns_rec.get("qtype_name") or "A")
+            rcode_name = str(dns_rec.get("rcode_name") or "NOERROR")
+            ts = safe_float(dns_rec.get("ts"), time.time(), non_negative=False)
+
+            nxd_ratio = self.correlator.update_dns_window(orig_h, ts, rcode_name, uid=uid)
+            vecs.append(
+                extract_dns_vector(
+                    query=query,
+                    qtype_name=qtype_name,
+                    rcode_name=rcode_name,
+                    nxdomain_ratio_60s=nxd_ratio,
+                )
+            )
+            prepared.append((idx, dns_rec, query, uid, orig_h, resp_h, qtype_name, rcode_name, ts, nxd_ratio))
+
+        if not vecs:
+            return results
+
+        prob_matrix = fast_predict_proba(self.model, np.asarray(vecs, dtype=np.float32))
+        for row_i, (orig_idx, dns_rec, query, uid, orig_h, resp_h, qtype_name, rcode_name, ts, nxd_ratio) in enumerate(prepared):
+            results[orig_idx] = self._finalize_dns(
+                dns_rec, query, uid, orig_h, resp_h, qtype_name, rcode_name, ts, nxd_ratio, prob_matrix[row_i]
+            )
+        return results
+
+    def process_one(self, dns_rec: Mapping[str, Any]) -> str | None:
+        return self.process_batch([dns_rec])[0]
+
+    def run_batch(self, count: int = 128, block_ms: int = 200) -> int:
         messages = self.bus.read_group(
             STREAM_ZEEK_DNS, CONSUMER_GROUP, self.consumer_name, count=count, block_ms=block_ms
         )
         if not messages:
             return 0
-        ack_ids: list[str] = []
-        for msg_id, payload in messages:
-            try:
-                self.process_one(payload)
-            finally:
-                ack_ids.append(msg_id)
-        self.bus.ack(STREAM_ZEEK_DNS, CONSUMER_GROUP, *ack_ids)
+        ack_ids = [msg_id for msg_id, _ in messages]
+        payloads = [payload for _, payload in messages]
+        try:
+            self.process_batch(payloads)
+        finally:
+            self.bus.ack(STREAM_ZEEK_DNS, CONSUMER_GROUP, *ack_ids)
         return len(messages)
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         stop = stop_event or threading.Event()
         while not stop.is_set():
             try:
-                self.run_batch(count=32, block_ms=500)
+                self.run_batch(count=128, block_ms=200)
             except Exception as exc:
                 print(f"[dns_worker error] {exc!r}")
                 stop.wait(1.0)

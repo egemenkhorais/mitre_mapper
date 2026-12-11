@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import joblib
 import numpy as np
@@ -26,13 +26,14 @@ from core.correlation_engine import correlate
 from core.event_bus import (
     STREAM_PENDING_VALIDATION,
     STREAM_ZEEK_SSL,
-    RedisStreamBus,
+    EventBus,
 )
 from core.redis_correlator import RedisCorrelator
 from core.zeek_features import (
     KNOWN_MALICIOUS_JA3,
     SSL_12_FEATURES,
     extract_ssl_features,
+    fast_predict_proba,
     is_doh_domain,
     is_mining_domain,
     safe_float,
@@ -57,7 +58,7 @@ class SslTlsWorker:
 
     def __init__(
         self,
-        bus: RedisStreamBus,
+        bus: EventBus,
         correlator: RedisCorrelator,
         model_path: Path | str = DEFAULT_SSL_MODEL,
         confidence_threshold: float = ALERT_CONFIDENCE_THRESHOLD,
@@ -71,6 +72,7 @@ class SslTlsWorker:
         artifact = joblib.load(model_path)
         self.model = artifact["model"]
         self.label_encoder = artifact["label_encoder"]
+        self._class_labels = [str(v) for v in self.label_encoder.classes_]
         self.features = list(artifact.get("features") or SSL_12_FEATURES)
         self.bus.ensure_group(STREAM_ZEEK_SSL, CONSUMER_GROUP)
 
@@ -85,7 +87,12 @@ class SslTlsWorker:
         _, _, count, _ = pipe.execute()
         return int(count or 1)
 
-    def process_one(self, ssl_rec: Mapping[str, Any]) -> str | None:
+    def _finalize_ssl(
+        self,
+        ssl_rec: Mapping[str, Any],
+        feats: dict[str, float],
+        probs: np.ndarray,
+    ) -> str | None:
         uid = str(ssl_rec.get("uid") or "")
         orig_h = str(ssl_rec.get("id.orig_h") or ssl_rec.get("src_ip") or "0.0.0.0")
         resp_h = str(ssl_rec.get("id.resp_h") or ssl_rec.get("dst_ip") or "0.0.0.0")
@@ -98,11 +105,8 @@ class SslTlsWorker:
         val_status = str(ssl_rec.get("validation_status") or "").strip()
         version = str(ssl_rec.get("version") or "").strip()
 
-        feats = extract_ssl_features(ssl_rec)
-        vec = [feats[c] for c in self.features]
-        probs = np.asarray(self.model.predict_proba(np.asarray([vec], dtype=np.float32))[0], dtype=float)
         best_idx = int(np.argmax(probs))
-        pred_label = str(self.label_encoder.inverse_transform([best_idx])[0])
+        pred_label = self._class_labels[best_idx]
         pred_conf = float(probs[best_idx])
 
         ssl_evidence = {
@@ -253,26 +257,40 @@ class SslTlsWorker:
         })
         return alert_id
 
-    def run_batch(self, count: int = 32, block_ms: int = 500) -> int:
+    def process_batch(self, records: Sequence[Mapping[str, Any]]) -> list[str | None]:
+        """Vectorized batch SSL/TLS scoring using inplace_predict."""
+        if not records:
+            return []
+        feat_dicts = [extract_ssl_features(rec) for rec in records]
+        X_batch = np.asarray([[fd[c] for c in self.features] for fd in feat_dicts], dtype=np.float32)
+        prob_matrix = fast_predict_proba(self.model, X_batch)
+        return [
+            self._finalize_ssl(rec, feat_dicts[idx], prob_matrix[idx])
+            for idx, rec in enumerate(records)
+        ]
+
+    def process_one(self, ssl_rec: Mapping[str, Any]) -> str | None:
+        return self.process_batch([ssl_rec])[0]
+
+    def run_batch(self, count: int = 128, block_ms: int = 200) -> int:
         messages = self.bus.read_group(
             STREAM_ZEEK_SSL, CONSUMER_GROUP, self.consumer_name, count=count, block_ms=block_ms
         )
         if not messages:
             return 0
-        ack_ids: list[str] = []
-        for msg_id, payload in messages:
-            try:
-                self.process_one(payload)
-            finally:
-                ack_ids.append(msg_id)
-        self.bus.ack(STREAM_ZEEK_SSL, CONSUMER_GROUP, *ack_ids)
+        ack_ids = [msg_id for msg_id, _ in messages]
+        payloads = [payload for _, payload in messages]
+        try:
+            self.process_batch(payloads)
+        finally:
+            self.bus.ack(STREAM_ZEEK_SSL, CONSUMER_GROUP, *ack_ids)
         return len(messages)
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         stop = stop_event or threading.Event()
         while not stop.is_set():
             try:
-                self.run_batch(count=32, block_ms=500)
+                self.run_batch(count=128, block_ms=200)
             except Exception as exc:
                 print(f"[ssl_worker error] {exc!r}")
                 stop.wait(1.0)

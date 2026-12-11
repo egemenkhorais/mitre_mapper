@@ -12,9 +12,9 @@ Bu belge, `mitre_mapper` projesinin mevcut PyShark/NFv2 mimarisinden **Zeek-Nati
 | :--- | :--- | :--- | :--- | :--- |
 | **Mevcut Temel (v1)** | PyShark/Scapy + NFv2 (39 özellik) + Layer 2 TF-IDF + Kör Qwen Validator + Network-Observable MITRE | ✅ Mevcut Temel | `100%` | Referans çekirdek korunuyor (`core/`, `app/`, `dashboard/`, `tests/` 15/15 geçer) |
 | **Faz 0 — Veri & ML** | Güncel Zeek veri setleri (`data/raw/`), 8 sınıflı Conn XGBoost (`24` özellik), 13 sınıflı HTTP TF-IDF, 3 sınıflı DNS XGBoost (`12` özellik), 4 sınıflı SSL/TLS XGBoost (`12` özellik) | ✅ Tamamlandı | `100%` | Sıfır *train-serve skew*, 4 güncel Zeek modeli & MLflow (`mlflow.db`) artefaktları |
-| **Faz 1 — Temiz Çekirdek** | Zeek JSON (`conn`/`http`/`dns`/`ssl`/`ssh`/`smb`/`kerberos`/`rdp`/`arp`) → Redis Streams (`5` ham + `1` doğrulama) → `6` Hızlı Worker → Redis TTL Korelasyon → Async `qwen35-uncensored` + MITRE → FastAPI SSE | ✅ Tamamlandı | `100%` | Bellek sızıntısız, olay tabanlı NDR/SOC çekirdeği (`tests/` 43/43 geçer) |
-| **Faz 2 — Kurumsal Ölçek** | Taşıyıcı katmanda Kafka (`zeek.*`, `alerts.*`), Redis (yalnızca state/TTL/cache), uzun dönemli arama için OpenSearch/Elasticsearch | ⏳ Bekliyor | `0%` | Yatay ölçeklenebilir veri mühendisliği omurgası ve tarihsel *Threat Hunting* |
-| **Faz 3 — Azure Yayını** | Gizli bilgi/imaj temizliği, Serverless LLM API (`env`), Token/HTTPS güvenliği, Azure for Students dağıtımı | ⏳ Bekliyor | `0%` | Canlı Azure ortamında güvenli SOC API + Dashboard + Duman Testi |
+| **Faz 1 — Temiz Çekirdek** | Zeek JSON (`conn`/`http`/`dns`/`ssl`/`ssh`/`smb`/`kerberos`/`rdp`/`arp`) → Redis Streams (`6` ham + `1` doğrulama) → Vektörize Worker Filosu (`inplace_predict` + Dinamik Honeypot) → Async `qwen35-uncensored` + MITRE → FastAPI SSE | ✅ Tamamlandı | `100%` | Bellek sızıntısız, olay tabanlı NDR/SOC çekirdeği (`tests/` 50/50 geçer) |
+| **Faz 2 — Kurumsal Ölçek** | `EventBus` (`RedisStreamBus` / `KafkaEventBus`, `EVENT_BUS_BACKEND=redis|kafka`, `src_ip` partition key), Redis TTL state, `workers/opensearch_sink.py` (`_bulk` + DLQ) | ✅ Tamamlandı *(Kod & Unit Test)* | `100%` | Yatay ölçeklenebilir veri mühendisliği omurgası (`KafkaEventBus` + `OpenSearchSinkWorker` doğrulandı) |
+| **Faz 3 — Azure Yayını** | Gizli bilgi/imaj temizliği, Azure AI Foundry / Serverless LLM (`env`), `SOC_API_TOKEN`/CORS/Caddy TLS şablonları, duman testi (`scripts/smoke_test_deployment.py`) | 🚧 Dağıtıma Hazır | `80%` | Kod, CORS/Header sertleştirme ve Compose/Caddy şablonları hazır; canlı Azure yayını kullanıcı ortamını bekliyor |
 
 ### Mevcut Temel (v1 Referans Kazanımları)
 
@@ -195,51 +195,60 @@ Eski `NF-UQ-NIDS-v2` veri setindeki birbirine karışan 16 akademik etiket yerin
 
 ## 5. Faz 2: Kurumsal Ölçek & Veri Mühendisliği (`Kafka + OpenSearch`)
 
-- [ ] `core/event_bus.py` arayüz soyutlaması (`RedisStreamBus` ve `KafkaEventBus` sınıflarının tek ortam değişkeniyle `EVENT_BUS_BACKEND=redis|kafka` seçilebilir hale getirilmesi)
-- [ ] Kafka topic mimarisinin kurulumu (`zeek.conn`, `zeek.http`, `zeek.dns`, `alerts.raw`, `alerts.enriched`)
-- [ ] **Partition Anahtarı Tasarımı:** Aynı kaynak IP'ye ait olayların aynı consumer worker'a sıralı gitmesi için Kafka partition key = `src_ip`
-- [ ] Redis rolünün sadeleştirilmesi *(Yalnızca hızlı 60s korelasyon state, TTL kanıt hash'leri ve önbellek olarak kalması)*
-- [ ] `workers/opensearch_sink.py` *(Zenginleştirilmiş alarmların ve özet logların OpenSearch/Elasticsearch'e indekslenmesi; uzun dönemli Threat Hunting ve kural arama)*
+- [x] `core/event_bus.py` arayüz soyutlaması (`RedisStreamBus`, `KafkaEventBus` ve `create_event_bus` fabrikası ile tek ortam değişkeniyle `EVENT_BUS_BACKEND=redis|kafka` seçilebilir)
+- [x] Kafka topic mimarisinin kurulumu (`zeek.conn`, `zeek.http`, `zeek.dns`, `zeek.ssl`, `zeek.proto`, `zeek.honeypot`, `alerts.raw`, `alerts.enriched`)
+- [x] **Partition Anahtarı Tasarımı:** `extract_partition_key` ile aynı kaynak IP (`id.orig_h` / `src_ip` / `spa`) olaylarının aynı consumer worker'a sıralı yönlendirilmesi
+- [x] Redis rolünün sadeleştirilmesi *(Kafka aktifken taşıyıcı Kafka'da kalır; Redis yalnızca 60s korelasyon state, TTL kanıt hash'leri ve SSE Pub/Sub köprüsünü tutar)*
+- [x] `workers/opensearch_sink.py` *(Günlük indeks rotasyonu, idempotent `_bulk` NDJSON yazımı, TLS/Basic/ApiKey auth, retry ve `logs/opensearch_dlq.jsonl` yedeklemesi)*
 
 ---
 
-## 5.5 Planlanan Ek Özellikler (Backlog)
+## 5.5 Planlanan Ek Özellikler & Performans Optimizasyonları
 
 ### Dinamik Honeypot / Cyber Deception (`workers/honeypot_worker.py`)
-- [ ] **Opt-In Güvenli Başlatma & İzolasyon:** Varsayılan olarak kapalı olmalı; yalnızca `--enable-honeypot` bayrağıyla açılıp varsayılan `127.0.0.1` üzerinde dinlemeli (kurumsal/genel ağda yanlışlıkla açılmaması için LAN/dışa açılım sadece izole ev/lab ortamında açıkça `--honeypot-bind 0.0.0.0` verilerek aktif edilir).
-- [ ] **Düşük Etkileşimli Sahte Servisler & Periyodik Port Rotasyonu:** Saf `asyncio` ile aynı anda `2–3` düşük etkileşimli sahte servis (sahte SSH, sahte HTTP `/admin`, sahte Redis/MySQL karşılama banner'ı) açıp `1024+` port havuzundan `15–30` dakikalık aralıklarla çakışmasız port rotasyonu yapması.
-- [ ] **DoS ve Güvenlik Sınırları:** Sıfır komut çalıştırma; `max_concurrent_connections`, `3 sn` socket timeout, en fazla `2 KB` ilk payload okuma ve kaynak IP başına rate-limit zorunluluğu.
-- [ ] **Redis Streams, 0 ms Validator & SOAR Entegrasyonu:** Sahte porta gelen bağlantı ve yakalanan ilk payload'ın `zeek:proto` veya `zeek:honeypot` stream'ine `honeypot_interaction` olayı olarak basılması; `threat_validator` 0 ms deterministik fast-path (`Malicious`), MITRE (`T1046` / `T1110` / `T1190` / `T1021`), SOAR aksiyonu ve Dashboard SSE akışıyla doğrulanıp unit testlerinin yazılması.
+- [x] **Opt-In Güvenli Başlatma & İzolasyon:** Varsayılan kapalı; `--enable-honeypot` ile yalnızca `127.0.0.1` üzerinde dinler (dışa açılım sadece izole labda açık `--honeypot-bind` ile yapılır).
+- [x] **Düşük Etkileşimli Sahte Servisler & Periyodik Port Rotasyonu:** `asyncio` tabanlı 4 profil (`ssh`, `http_admin`, `redis`, `mysql`) ile `1024+` havuzundan çakışmasız port rotasyonu (`rotate_once`).
+- [x] **DoS ve Güvenlik Sınırları:** Sıfır komut çalıştırma; `max_concurrent_connections=32`, `3 sn` socket timeout, maks. `2 KB` payload okuma ve IP başına 60s rate-limit.
+- [x] **Redis Streams, 0 ms Validator & SOAR Entegrasyonu:** `zeek:honeypot` + `Honeypot_Tripwire` alarmı + `threat_validator` `behavioral_fast_path` (`Malicious`, `0.98`) + deterministik SOAR + `tests/test_honeypot_worker.py`.
+
+### Performans Benchmark Özeti (`scripts/benchmark_pipeline.py`, `N=1,000`, `Batch=128`)
+
+| Bileşen / Katman | Tekil (Single) | Vektörize Toplu (Batch) | Hızlanma | Artefakt |
+| :--- | :---: | :---: | :---: | :--- |
+| **Conn ML Worker (`inplace_predict`)** | `1,290.4 eps` (`0.775 ms`) | **`4,037.9 eps`** (`0.248 ms`) | `3.13x` | `workers/conn_ml_worker.py` |
+| **DNS Worker (`inplace_predict`)** | `3,937.7 eps` (`0.254 ms`) | **`5,981.5 eps`** (`0.167 ms`) | `1.52x` | `workers/dns_worker.py` |
+| **SSL/TLS Worker (`inplace_predict`)** | `5,425.2 eps` (`0.184 ms`) | **`15,864.7 eps`** (`0.063 ms`) | `2.92x` | `workers/ssl_worker.py` |
+| **HTTP L7 Worker (`classify_http_batch`)** | `1,546.0 eps` (`0.647 ms`) | **`2,858.2 eps`** (`0.350 ms`) | `1.85x` | `workers/http_payload_worker.py` |
+| **Protocol Worker (`SSH/SMB/Krb/RDP/ARP`)** | **`1,537,870.0 eps`** (`0.001 ms`) | — | — | `workers/protocol_worker.py` |
+| **Saf ML Çekirdekleri (Batch=128)** | Conn `1x`: `1,867.0 eps` | Conn **`54,181.5 eps`** \| DNS **`389,553.6 eps`** \| SSL **`361,663.7 eps`** \| HTTP **`19,783.8 eps`** | ~`29x` (Conn) | `core/zeek_features.py` |
+| **Redis Stream Yayın (`publish_batch`)** | `29,610.0 eps` | **`44,877.0 eps`** | `1.52x` | `core/event_bus.py` |
+| **Dinamik Honeypot Loopback Gecikmesi** | **`1.452 ms`** | — | — | `workers/honeypot_worker.py` |
 
 ---
 
 ## 6. Faz 3: Azure for Students Deployment & Güvenlik Sertleştirme
 
-- [ ] **Gizli Bilgi & İmaj Hijyeni Kontrolü:** `.gitignore`, `.dockerignore` doğrulaması, `requirements.txt` içerisine `redis` / `requests` / `kafka-python` eklenmesi, kod içinde sabit IP/URL kalmaması
-- [ ] **Serverless LLM Entegrasyonu:** GPU maliyetinden kaçınmak için `qwen` çağrılarının `env` üzerinden **Azure AI Foundry / Groq / OpenRouter** API'sine yönlendirilmesi *(~0.8 sn yanıt, <1–2 USD/ay maliyet)*
-- [ ] **API & Dashboard Güvenliği:** `SOC_API_TOKEN` kimlik doğrulaması, kısıtlı CORS politikası ve ters proxy üzerinden zorunlu HTTPS (TLS)
-- [ ] **Azure Dağıtımı:**
-  - *Seçenek A (Canlı Sensör Dahil):* **Azure Linux VM (Ubuntu)** + `docker-compose.yml` + Caddy otomatik HTTPS *(Zeek canlı dinleme dahil tam çalışır)*
-  - *Seçenek B (Serverless Portfolyo):* **Azure Container Registry (ACR) + Azure Container Apps** + Azure Cache for Redis
-- [ ] **Canlı Duman Testi (Smoke Test):** Azure üzerinde simüle L3/L4 + L7 saldırılarının `API → Redis/Worker → LLM → Dashboard SSE` hattından geçtiğinin doğrulanması
+- [x] **Gizli Bilgi & İmaj Hijyeni Kontrolü:** `.gitignore`, `.dockerignore` ve `requirements.txt` (`redis`, `kafka-python-ng`) doğrulandı; `deploy/.env.example` gizli anahtar içermeyen şablon olarak eklendi
+- [x] **Serverless / Azure LLM Entegrasyonu:** `core/threat_validator.py` içine Azure AI Foundry (`api-key` + `LLM_PROVIDER=azure`) desteği ve TTL tabanlı sınırlı verdict önbelleği (`VALIDATOR_CACHE_TTL`) eklendi
+- [x] **API & Dashboard Güvenliği:** `app/main.py` ve `dashboard/soc_api.py` içinde `SOC_API_TOKEN`, kısıtlı `SOC_CORS_ORIGINS` (`*` engelli) ve `X-Content-Type-Options`/`X-Frame-Options`/`Referrer-Policy`/`Cache-Control` başlıkları doğrulandı
+- [x] **Deployment Şablonları & Duman Testi Scripti:** `deploy/Caddyfile` (otomatik HTTPS + HSTS), `deploy/docker-compose.enterprise.yml` (Kafka + OpenSearch + Caddy) ve `scripts/smoke_test_deployment.py` eklendi
+- [ ] **Canlı Azure Ortamı Sağlama & Duman Testi:** Kullanıcı Azure Linux VM / ACR + Container Apps hesabında `deploy/docker-compose.enterprise.yml` açılıp `scripts/smoke_test_deployment.py` ile canlı ortamda çalıştırılacaktır
 
 ---
 
 ## 7. Hızlı Durum Kontrol & Başlatma Komutları
 
 ```bash
-# Tum test paketini calistir (43/43 gecmeli)
+# Tum test paketini calistir (50/50 gecmeli)
 .venv/bin/pytest tests -q
 
-# Faz 1 Canli Calistirma (Yerel macOS - Docker olmadan)
+# Throughput benchmark (N=1000, Batch=128)
+.venv/bin/python3 scripts/benchmark_pipeline.py
+
+# Faz 1 Canli Calistirma (Yerel macOS - Docker olmadan; opt-in honeypot ile)
 brew services start redis
-sudo .venv/bin/python3 -m workers.run_all --interface en0 lo0
+sudo .venv/bin/python3 -m workers.run_all --interface en0 lo0 --enable-honeypot
 
-# Faz 1 aktifken Redis Stream gecikme ve mesaj sayilarini kontrol et
-redis-cli XINFO GROUPS zeek:conn
-redis-cli XINFO GROUPS zeek:ssl
-redis-cli XINFO GROUPS zeek:proto
-
-# FastAPI saglik ve kuyruk metriklerini kontrol et
-curl -fsS http://127.0.0.1:8000/api/v1/health | python3 -m json.tool
-```
+# Faz 2/3 Docker Enterprise Stack (Kafka + OpenSearch + Caddy)
+docker compose -f docker-compose.yml -f deploy/docker-compose.enterprise.yml up -d
+.venv/bin/python3 scripts/smoke_test_deployment.py --base-url http://127.0.0.1:8000

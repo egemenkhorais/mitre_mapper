@@ -338,8 +338,13 @@ def _deterministic_fallback_plan(agent_input: dict) -> dict:
     dst_port = agent_input.get("dst_port") or 80
     techniques = agent_input.get("mitre_techniques") or []
     tech_ids = [t.get("id") for t in techniques if isinstance(t, dict) and t.get("id")]
-    primary_tech = tech_ids[0] if tech_ids else "T1190"
+    behavioral_findings = agent_input.get("behavioral_findings") or []
+    beh_mitres = [
+        str(b.get("mitre")) for b in behavioral_findings if isinstance(b, dict) and b.get("mitre")
+    ]
+    primary_tech = tech_ids[0] if tech_ids else (beh_mitres[0] if beh_mitres else "T1190")
     http_ev = agent_input.get("http_evidence") or {}
+    proto_ev = agent_input.get("protocol_evidence") or {}
     indicators = agent_input.get("malicious_indicators") or []
 
     calls = []
@@ -356,7 +361,11 @@ def _deterministic_fallback_plan(agent_input: dict) -> dict:
 
     query_or_uri = (
         http_ev.get("query") or http_ev.get("path") or (indicators[0] if indicators else "")
-    ) if http_ev else ""
+    ) if http_ev else (
+        str(proto_ev.get("payload_preview") or "")
+        if isinstance(proto_ev, dict) and proto_ev.get("profile") == "http_admin" and proto_ev.get("payload_preview")
+        else ""
+    )
     if query_or_uri:
         calls.append({
             "tool_name": "add_waf_rule",
@@ -372,7 +381,7 @@ def _deterministic_fallback_plan(agent_input: dict) -> dict:
         "tool_name": "create_incident_case",
         "arguments": {
             "severity": "high",
-            "mitre_ids": tech_ids or [primary_tech],
+            "mitre_ids": tech_ids or beh_mitres or [primary_tech],
             "src_ip": src_ip,
             "summary": f"Automated response executed against {src_ip} on port {dst_port}.",
         },
@@ -445,6 +454,7 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
             "confidence": layer2.get("confidence"),
         } if isinstance(layer2, dict) and layer2 else None,
         "behavioral_findings": behavioral_findings,
+        "protocol_evidence": metadata.get("protocol_evidence") or {},
         "mitre_techniques": [
             {
                 "id": t.get("id"),
@@ -484,12 +494,20 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
     tech_ids = {
         str(t.get("id")) for t in techniques if isinstance(t, dict) and t.get("id")
     }
+    is_honeypot = (
+        str(metadata.get("label") or "") == "Honeypot_Tripwire"
+        or any(
+            isinstance(b, dict) and b.get("behavior") == "honeypot_interaction"
+            for b in behavioral_findings
+        )
+    )
     use_playbook = bool(
         ACTION_PLANNER_MODE == "deterministic"
         or (
             ACTION_PLANNER_MODE == "hybrid"
             and (
-                validation.get("reason") == "signature_fast_path"
+                validation.get("reason") in ("signature_fast_path", "behavioral_fast_path")
+                or is_honeypot
                 or (tech_ids and tech_ids <= PLAYBOOK_TECHNIQUES)
             )
         )

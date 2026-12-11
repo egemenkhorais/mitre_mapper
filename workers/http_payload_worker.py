@@ -14,7 +14,7 @@ import sys
 import time
 import threading
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import unquote_plus
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -25,9 +25,9 @@ from core.correlation_engine import correlate
 from core.event_bus import (
     STREAM_PENDING_VALIDATION,
     STREAM_ZEEK_HTTP,
-    RedisStreamBus,
+    EventBus,
 )
-from core.layer2_runtime import Layer2PayloadClassifier
+from core.layer2_runtime import Layer2PayloadClassifier, Layer2Result
 from core.redis_correlator import RedisCorrelator
 from core.zeek_features import safe_float, safe_int
 
@@ -65,7 +65,7 @@ class HttpPayloadWorker:
 
     def __init__(
         self,
-        bus: RedisStreamBus,
+        bus: EventBus,
         correlator: RedisCorrelator,
         model_path: Path | str = DEFAULT_HTTP_MODEL,
         confidence_threshold: float = 0.75,
@@ -132,22 +132,16 @@ class HttpPayloadWorker:
         }
         return evidence, method, path, query, headers
 
-    def process_one(self, http_rec: Mapping[str, Any]) -> str | None:
-        uid = str(http_rec.get("uid") or "")
-        orig_h = str(http_rec.get("id.orig_h") or http_rec.get("src_ip") or "0.0.0.0")
-        resp_h = str(http_rec.get("id.resp_h") or http_rec.get("dst_ip") or "0.0.0.0")
-
-        evidence, method, path, query, headers = self._build_http_evidence(http_rec)
-        if _is_benign_dashboard_request(path, query, evidence.get("post_body") or ""):
-            return None
-        ts_val = safe_float(http_rec.get("ts"), 0.0, non_negative=False) or time.time()
-        l2_res = self.classifier.classify_http_request(
-            method=method,
-            path=path,
-            query=query or None,
-            body=evidence.get("post_body") or None,
-            headers=headers or None,
-        )
+    def _finalize_http(
+        self,
+        http_rec: Mapping[str, Any],
+        uid: str,
+        orig_h: str,
+        resp_h: str,
+        evidence: dict[str, Any],
+        ts_val: float,
+        l2_res: Layer2Result,
+    ) -> str | None:
         l2_dict = l2_res.to_dict()
         self.correlator.store_http_evidence(uid, evidence, l2_dict)
         http_activity, http_behaviors = self.correlator.update_http_window(orig_h, ts_val, uid, evidence)
@@ -163,6 +157,7 @@ class HttpPayloadWorker:
         if self.correlator.is_uid_alerted(uid):
             return None
 
+        path = str(evidence.get("path") or "/")
         if is_attack:
             soc_label = "Web_Exploitation"
             dedup_cat = f"http:{l2_res.label}:{path}"
@@ -230,26 +225,61 @@ class HttpPayloadWorker:
         )
         return alert_id
 
-    def run_batch(self, count: int = 32, block_ms: int = 500) -> int:
+    def process_batch(self, records: Sequence[Mapping[str, Any]]) -> list[str | None]:
+        """Vectorized batch HTTP payload classification + correlation."""
+        results: list[str | None] = [None] * len(records)
+        prepared: list[tuple[int, Mapping[str, Any], str, str, str, dict[str, Any], float]] = []
+        clf_items: list[dict[str, Any]] = []
+
+        for idx, http_rec in enumerate(records):
+            uid = str(http_rec.get("uid") or "")
+            orig_h = str(http_rec.get("id.orig_h") or http_rec.get("src_ip") or "0.0.0.0")
+            resp_h = str(http_rec.get("id.resp_h") or http_rec.get("dst_ip") or "0.0.0.0")
+            evidence, method, path, query, headers = self._build_http_evidence(http_rec)
+            if _is_benign_dashboard_request(path, query, evidence.get("post_body") or ""):
+                continue
+            ts_val = safe_float(http_rec.get("ts"), 0.0, non_negative=False) or time.time()
+            clf_items.append({
+                "method": method,
+                "path": path,
+                "query": query or None,
+                "body": evidence.get("post_body") or None,
+                "headers": headers or None,
+            })
+            prepared.append((idx, http_rec, uid, orig_h, resp_h, evidence, ts_val))
+
+        if not clf_items:
+            return results
+
+        l2_results = self.classifier.classify_http_batch(clf_items)
+        for row_i, (orig_idx, http_rec, uid, orig_h, resp_h, evidence, ts_val) in enumerate(prepared):
+            results[orig_idx] = self._finalize_http(
+                http_rec, uid, orig_h, resp_h, evidence, ts_val, l2_results[row_i]
+            )
+        return results
+
+    def process_one(self, http_rec: Mapping[str, Any]) -> str | None:
+        return self.process_batch([http_rec])[0]
+
+    def run_batch(self, count: int = 128, block_ms: int = 200) -> int:
         messages = self.bus.read_group(
             STREAM_ZEEK_HTTP, CONSUMER_GROUP, self.consumer_name, count=count, block_ms=block_ms
         )
         if not messages:
             return 0
-        ack_ids: list[str] = []
-        for msg_id, payload in messages:
-            try:
-                self.process_one(payload)
-            finally:
-                ack_ids.append(msg_id)
-        self.bus.ack(STREAM_ZEEK_HTTP, CONSUMER_GROUP, *ack_ids)
+        ack_ids = [msg_id for msg_id, _ in messages]
+        payloads = [payload for _, payload in messages]
+        try:
+            self.process_batch(payloads)
+        finally:
+            self.bus.ack(STREAM_ZEEK_HTTP, CONSUMER_GROUP, *ack_ids)
         return len(messages)
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         stop = stop_event or threading.Event()
         while not stop.is_set():
             try:
-                self.run_batch(count=32, block_ms=500)
+                self.run_batch(count=128, block_ms=200)
             except Exception as exc:
                 print(f"[http_worker error] {exc!r}")
                 stop.wait(1.0)

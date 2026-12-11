@@ -1,0 +1,120 @@
+{
+  "n_items": 1000,
+  "batch_size": 128,
+  "workers": {
+    "conn_ml": {
+      "single": {
+        "events": 1000,
+        "elapsed_s": 0.775,
+        "events_per_sec": 1290.4,
+        "ms_per_event": 0.775
+      },
+      "batch": {
+        "events": 1000,
+        "elapsed_s": 0.2477,
+        "events_per_sec": 4037.9,
+        "ms_per_event": 0.2477
+      }
+    },
+    "dns": {
+      "single": {
+        "events": 1000,
+        "elapsed_s": 0.254,
+        "events_per_sec": 3937.7,
+        "ms_per_event": 0.254
+      },
+      "batch": {
+        "events": 1000,
+        "elapsed_s": 0.1672,
+        "events_per_sec": 5981.5,
+        "ms_per_event": 0.1672
+      }
+    },
+    "ssl_tls": {
+      "single": {
+        "events": 1000,
+        "elapsed_s": 0.1843,
+        "events_per_sec": 5425.2,
+        "ms_per_event": 0.1843
+      },
+      "batch": {
+        "events": 1000,
+        "elapsed_s": 0.063,
+        "events_per_sec": 15864.7,
+        "ms_per_event": 0.063
+      }
+    },
+    "http_l7": {
+      "single": {
+        "events": 1000,
+        "elapsed_s": 0.6468,
+        "events_per_sec": 1546.0,
+        "ms_per_event": 0.6468
+      },
+      "batch": {
+        "events": 1000,
+        "elapsed_s": 0.3499,
+        "events_per_sec": 2858.2,
+        "ms_per_event": 0.3499
+      }
+    },
+    "protocol": {
+      "single": {
+        "events": 1000,
+        "elapsed_s": 0.0007,
+        "events_per_sec": 1537870.0,
+        "ms_per_event": 0.0007
+      }
+    }
+  },
+  "ml_kernels": {
+    "conn_xgb_predict_proba_1x": {
+      "events": 1000,
+      "elapsed_s": 0.5356,
+      "events_per_sec": 1867.0,
+      "ms_per_event": 0.5356
+    },
+    "conn_xgb_inplace_batch": {
+      "events": 1000,
+      "elapsed_s": 0.0185,
+      "events_per_sec": 54181.5,
+      "ms_per_event": 0.0185
+    },
+    "dns_xgb_inplace_batch": {
+      "events": 1000,
+      "elapsed_s": 0.0026,
+      "events_per_sec": 389553.6,
+      "ms_per_event": 0.0026
+    },
+    "ssl_xgb_inplace_batch": {
+      "events": 1000,
+      "elapsed_s": 0.0028,
+      "events_per_sec": 361663.7,
+      "ms_per_event": 0.0028
+    },
+    "http_tfidf_batch": {
+      "events": 1000,
+      "elapsed_s": 0.0505,
+      "events_per_sec": 19783.8,
+      "ms_per_event": 0.0505
+    }
+  },
+  "event_bus": {
+    "publish_single": {
+      "events": 1000,
+      "elapsed_s": 0.0338,
+      "events_per_sec": 29610.0,
+      "ms_per_event": 0.0338
+    },
+    "publish_batch_pipeline": {
+      "events": 1000,
+      "elapsed_s": 0.0223,
+      "events_per_sec": 44877.0,
+      "ms_per_event": 0.0223
+    }
+  },
+  "honeypot_loopback": {
+    "probes": 5,
+    "avg_ms": 1.452
+  }
+}

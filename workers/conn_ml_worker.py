@@ -13,7 +13,7 @@ import ipaddress
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import joblib
 import numpy as np
@@ -26,10 +26,16 @@ from core.correlation_engine import correlate
 from core.event_bus import (
     STREAM_PENDING_VALIDATION,
     STREAM_ZEEK_CONN,
-    RedisStreamBus,
+    EventBus,
 )
 from core.redis_correlator import _HTTP_PORTS, RedisCorrelator
-from core.zeek_features import ZEEK_24_FEATURES, extract_conn_vector, safe_float, safe_int
+from core.zeek_features import (
+    ZEEK_24_FEATURES,
+    extract_conn_vector,
+    fast_predict_proba,
+    safe_float,
+    safe_int,
+)
 
 DEFAULT_CONN_MODEL = BASE_DIR / "artifacts" / "xgb_zeek_v2.joblib"
 CONSUMER_GROUP = "cg:conn"
@@ -84,7 +90,7 @@ class ConnMlWorker:
 
     def __init__(
         self,
-        bus: RedisStreamBus,
+        bus: EventBus,
         correlator: RedisCorrelator,
         model_path: Path | str = DEFAULT_CONN_MODEL,
         consumer_name: str = "conn-worker-1",
@@ -96,35 +102,28 @@ class ConnMlWorker:
         artifact = joblib.load(model_path)
         self.model = artifact["model"]
         self.label_encoder = artifact["label_encoder"]
+        self._class_labels = [str(v) for v in self.label_encoder.classes_]
         self.features = list(artifact.get("features") or ZEEK_24_FEATURES)
         self.bus.ensure_group(STREAM_ZEEK_CONN, CONSUMER_GROUP)
 
-    def process_one(self, conn_rec: Mapping[str, Any]) -> str | None:
-        uid = str(conn_rec.get("uid") or "")
-        orig_h = str(conn_rec.get("id.orig_h") or conn_rec.get("src_ip") or "0.0.0.0")
-        resp_h = str(conn_rec.get("id.resp_h") or conn_rec.get("dst_ip") or "0.0.0.0")
-        resp_p = safe_int(conn_rec.get("id.resp_p") or conn_rec.get("dst_port"), 0)
-        orig_bytes = safe_float(conn_rec.get("orig_bytes"), 0.0)
-
-        if uid:
-            self.correlator.store_conn_record(uid, conn_rec)
-
-        # Skip routine local mDNS / SSDP / multicast discovery chatter
-        if (
-            resp_h in _MULTICAST_NOISE_IPS
-            or resp_h.startswith("ff02:")
-            or resp_p == 5353
-        ) and orig_bytes < 2000:
-            return None
-
-        window_stats, source_activity, behavioral_findings = self.correlator.update_conn_window(conn_rec)
-
-        vec = extract_conn_vector(conn_rec, window_stats=window_stats)
-        probs = np.asarray(self.model.predict_proba(np.asarray([vec], dtype=np.float32))[0], dtype=float)
+    def _finalize_record(
+        self,
+        conn_rec: Mapping[str, Any],
+        uid: str,
+        orig_h: str,
+        resp_h: str,
+        resp_p: int,
+        orig_bytes: float,
+        window_stats: dict[str, Any],
+        source_activity: dict[str, Any],
+        behavioral_findings: list[dict[str, Any]],
+        probs: np.ndarray,
+    ) -> str | None:
+        del window_stats
         top_indices = np.argsort(probs)[::-1][:3]
         top_3 = [
             {
-                "label": str(self.label_encoder.inverse_transform([int(i)])[0]),
+                "label": self._class_labels[int(i)],
                 "probability": round(float(probs[int(i)]), 4),
             }
             for i in top_indices
@@ -325,26 +324,67 @@ class ConnMlWorker:
         )
         return alert_id
 
-    def run_batch(self, count: int = 32, block_ms: int = 500) -> int:
+    def process_batch(self, records: Sequence[Mapping[str, Any]]) -> list[str | None]:
+        """Score a batch of conn records with a single vectorized inplace_predict call."""
+        results: list[str | None] = [None] * len(records)
+        prepared: list[tuple[int, Mapping[str, Any], str, str, str, int, float, dict[str, Any], dict[str, Any], list[dict[str, Any]]]] = []
+        vecs: list[list[float]] = []
+
+        for idx, conn_rec in enumerate(records):
+            uid = str(conn_rec.get("uid") or "")
+            orig_h = str(conn_rec.get("id.orig_h") or conn_rec.get("src_ip") or "0.0.0.0")
+            resp_h = str(conn_rec.get("id.resp_h") or conn_rec.get("dst_ip") or "0.0.0.0")
+            resp_p = safe_int(conn_rec.get("id.resp_p") or conn_rec.get("dst_port"), 0)
+            orig_bytes = safe_float(conn_rec.get("orig_bytes"), 0.0)
+
+            if uid:
+                self.correlator.store_conn_record(uid, conn_rec)
+
+            if (
+                resp_h in _MULTICAST_NOISE_IPS
+                or resp_h.startswith("ff02:")
+                or resp_p == 5353
+            ) and orig_bytes < 2000:
+                continue
+
+            window_stats, source_activity, behavioral_findings = self.correlator.update_conn_window(conn_rec)
+            vecs.append(extract_conn_vector(conn_rec, window_stats=window_stats))
+            prepared.append(
+                (idx, conn_rec, uid, orig_h, resp_h, resp_p, orig_bytes, window_stats, source_activity, behavioral_findings)
+            )
+
+        if not vecs:
+            return results
+
+        prob_matrix = fast_predict_proba(self.model, np.asarray(vecs, dtype=np.float32))
+        for row_i, (orig_idx, conn_rec, uid, orig_h, resp_h, resp_p, orig_bytes, window_stats, source_activity, behavioral_findings) in enumerate(prepared):
+            results[orig_idx] = self._finalize_record(
+                conn_rec, uid, orig_h, resp_h, resp_p, orig_bytes, window_stats, source_activity, behavioral_findings, prob_matrix[row_i]
+            )
+        return results
+
+    def process_one(self, conn_rec: Mapping[str, Any]) -> str | None:
+        return self.process_batch([conn_rec])[0]
+
+    def run_batch(self, count: int = 128, block_ms: int = 200) -> int:
         messages = self.bus.read_group(
             STREAM_ZEEK_CONN, CONSUMER_GROUP, self.consumer_name, count=count, block_ms=block_ms
         )
         if not messages:
             return 0
-        ack_ids: list[str] = []
-        for msg_id, payload in messages:
-            try:
-                self.process_one(payload)
-            finally:
-                ack_ids.append(msg_id)
-        self.bus.ack(STREAM_ZEEK_CONN, CONSUMER_GROUP, *ack_ids)
+        ack_ids = [msg_id for msg_id, _ in messages]
+        payloads = [payload for _, payload in messages]
+        try:
+            self.process_batch(payloads)
+        finally:
+            self.bus.ack(STREAM_ZEEK_CONN, CONSUMER_GROUP, *ack_ids)
         return len(messages)
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         stop = stop_event or threading.Event()
         while not stop.is_set():
             try:
-                self.run_batch(count=32, block_ms=500)
+                self.run_batch(count=128, block_ms=200)
             except Exception as exc:
                 print(f"[conn_worker error] {exc!r}")
                 stop.wait(1.0)

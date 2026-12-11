@@ -8,7 +8,7 @@ import os
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import unquote_plus
 
 import joblib
@@ -280,6 +280,80 @@ class Layer2PayloadClassifier:
             if str(key).lower() in allowed
         }
 
+    def _result_from_ml(
+        self,
+        raw_label: str | None,
+        confidence: float | None,
+        payload_length: int,
+    ) -> Layer2Result:
+        if raw_label is None or confidence is None:
+            return Layer2Result(
+                status="classified",
+                label="benign",
+                raw_label="benign",
+                confidence=0.90,
+                threshold=self.confidence_threshold,
+                payload_length=payload_length,
+                reason="No exploit signature found in HTTP request",
+                score=0,
+            )
+
+        is_non_attack = raw_label.strip().lower() in {
+            "benign",
+            "normal",
+            "none",
+            "0",
+        }
+        attack_score = 0 if is_non_attack else int(round(confidence * 40))
+
+        if confidence < self.confidence_threshold:
+            return Layer2Result(
+                status="abstain",
+                label="benign" if is_non_attack else "unknown_web_attack",
+                raw_label=raw_label,
+                confidence=confidence,
+                threshold=self.confidence_threshold,
+                payload_length=payload_length,
+                reason="Prediction confidence is below threshold",
+                score=0,
+            )
+
+        return Layer2Result(
+            status="classified",
+            label=raw_label,
+            raw_label=raw_label,
+            confidence=confidence,
+            threshold=self.confidence_threshold,
+            payload_length=payload_length,
+            score=attack_score,
+        )
+
+    def _build_http_text(
+        self,
+        *,
+        method: str | None = None,
+        path: str | None = None,
+        query: str | None = None,
+        body: str | bytes | None = None,
+        headers: Mapping[str, Any] | None = None,
+    ) -> str:
+        parts: list[str] = []
+        if method:
+            parts.append(f"METHOD={method}")
+        if path:
+            parts.append(f"PATH={path}")
+        if query:
+            parts.append(f"QUERY={query}")
+
+        for key, value in sorted(self._safe_headers(headers).items()):
+            parts.append(f"HEADER_{key.upper()}={value}")
+
+        if body:
+            if isinstance(body, bytes):
+                body = body.decode("utf-8", errors="replace")
+            parts.append(f"BODY={body}")
+        return "\n".join(parts)
+
     def classify(self, payload: str | bytes | None) -> Layer2Result:
         if payload is None:
             return Layer2Result(
@@ -308,8 +382,7 @@ class Layer2PayloadClassifier:
 
         heur_label, heur_conf, heur_reason = _heuristic_payload_check(normalized)
 
-        # Hızlı Yol (Fast-Path): Deterministik imza (SQLi/XSS/Traversal/CmdInj) yakalandıysa
-        # 200 ağaçlı ExtraTrees ensemble'ı beklemeye gerek kalmadan <0.5ms içinde dön.
+        # Hızlı Yol (Fast-Path): Deterministik imza yakalandıysa ML modelini atla.
         if heur_label is not None:
             return Layer2Result(
                 status="classified",
@@ -331,8 +404,6 @@ class Layer2PayloadClassifier:
                 if self.vectorizer is not None
                 else [normalized]
             )
-            # Hem predict() hem predict_proba() çağırıp ağaçları 2 kez koşturmak yerine
-            # tek predict_proba() geçişiyle sınıf ve olasılığı aynı anda alıyoruz.
             probabilities = np.asarray(
                 self.model.predict_proba(X_input)[0], dtype=float
             )
@@ -350,48 +421,7 @@ class Layer2PayloadClassifier:
         except Exception as exc:
             LOGGER.debug("Layer 2 ML predict fallback to heuristic: %s", exc)
 
-        # ML modeli vectorizer eksikliği vb. nedeniyle çalışmadıysa ve imza da temizse:
-        if raw_label is None or confidence is None:
-            return Layer2Result(
-                status="classified",
-                label="benign",
-                raw_label="benign",
-                confidence=0.90,
-                threshold=self.confidence_threshold,
-                payload_length=len(normalized),
-                reason="No exploit signature found in HTTP request",
-                score=0,
-            )
-
-        is_non_attack = raw_label.strip().lower() in {
-            "benign",
-            "normal",
-            "none",
-            "0",
-        }
-        attack_score = 0 if is_non_attack else int(round(confidence * 40))
-
-        if confidence < self.confidence_threshold:
-            return Layer2Result(
-                status="abstain",
-                label="benign" if is_non_attack else "unknown_web_attack",
-                raw_label=raw_label,
-                confidence=confidence,
-                threshold=self.confidence_threshold,
-                payload_length=len(normalized),
-                reason="Prediction confidence is below threshold",
-                score=0,
-            )
-
-        return Layer2Result(
-            status="classified",
-            label=raw_label,
-            raw_label=raw_label,
-            confidence=confidence,
-            threshold=self.confidence_threshold,
-            payload_length=len(normalized),
-            score=attack_score,
-        )
+        return self._result_from_ml(raw_label, confidence, len(normalized))
 
     def classify_http_request(
         self,
@@ -402,23 +432,83 @@ class Layer2PayloadClassifier:
         body: str | bytes | None = None,
         headers: Mapping[str, Any] | None = None,
     ) -> Layer2Result:
-        parts: list[str] = []
-        if method:
-            parts.append(f"METHOD={method}")
-        if path:
-            parts.append(f"PATH={path}")
-        if query:
-            parts.append(f"QUERY={query}")
+        return self.classify(
+            self._build_http_text(
+                method=method,
+                path=path,
+                query=query,
+                body=body,
+                headers=headers,
+            )
+        )
 
-        for key, value in sorted(self._safe_headers(headers).items()):
-            parts.append(f"HEADER_{key.upper()}={value}")
+    def classify_http_batch(self, items: Sequence[Mapping[str, Any]]) -> list[Layer2Result]:
+        """Vectorized batch HTTP classification: heuristics first, single TF-IDF pass for remainder."""
+        results: list[Layer2Result | None] = [None] * len(items)
+        ml_indices: list[int] = []
+        ml_texts: list[str] = []
 
-        if body:
-            if isinstance(body, bytes):
-                body = body.decode("utf-8", errors="replace")
-            parts.append(f"BODY={body}")
+        for idx, item in enumerate(items):
+            raw_text = self._build_http_text(
+                method=item.get("method"),
+                path=item.get("path"),
+                query=item.get("query"),
+                body=item.get("body"),
+                headers=item.get("headers"),
+            )
+            normalized = self._normalize(raw_text)
+            if not normalized:
+                results[idx] = Layer2Result(
+                    status="payload_unavailable",
+                    label=None,
+                    raw_label=None,
+                    confidence=None,
+                    threshold=self.confidence_threshold,
+                    payload_length=0,
+                    reason="Payload is empty after normalization",
+                    score=0,
+                )
+                continue
 
-        return self.classify("\n".join(parts))
+            heur_label, heur_conf, heur_reason = _heuristic_payload_check(normalized)
+            if heur_label is not None:
+                results[idx] = Layer2Result(
+                    status="classified",
+                    label=heur_label,
+                    raw_label=heur_label,
+                    confidence=heur_conf,
+                    threshold=self.confidence_threshold,
+                    payload_length=len(normalized),
+                    reason=heur_reason,
+                    score=int(round(heur_conf * 40)),
+                )
+            else:
+                ml_indices.append(idx)
+                ml_texts.append(normalized)
+
+        if ml_texts:
+            try:
+                X_input = (
+                    self.vectorizer.transform(ml_texts)
+                    if self.vectorizer is not None
+                    else ml_texts
+                )
+                prob_matrix = np.asarray(self.model.predict_proba(X_input), dtype=float)
+                best_indices = np.argmax(prob_matrix, axis=1)
+                for row_i, orig_idx in enumerate(ml_indices):
+                    best_cls = int(best_indices[row_i])
+                    conf = float(prob_matrix[row_i, best_cls])
+                    raw_lbl = str(self.classes[best_cls]) if best_cls < len(self.classes) else "benign"
+                    results[orig_idx] = self._result_from_ml(raw_lbl, conf, len(ml_texts[row_i]))
+            except Exception as exc:
+                LOGGER.debug("Layer 2 batch ML predict fallback: %s", exc)
+                for row_i, orig_idx in enumerate(ml_indices):
+                    results[orig_idx] = self._result_from_ml(None, None, len(ml_texts[row_i]))
+
+        return [
+            res if res is not None else self._result_from_ml(None, None, 0)
+            for res in results
+        ]
 
 
 def should_run_layer2(layer1_label: str | None) -> bool:
