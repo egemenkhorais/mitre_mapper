@@ -14,6 +14,7 @@ __pycache__/
 # Secrets & local runtime state (never bundle into image)
 .env
 .env.*
+!.env.example
 logs/
 alerts/*.json
 alerts/*.pcap
