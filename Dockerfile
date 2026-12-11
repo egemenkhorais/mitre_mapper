@@ -57,6 +57,7 @@ COPY services ./services
 COPY dashboard ./dashboard
 COPY demo_cache ./demo_cache
 COPY mitre ./mitre
+COPY mlops ./mlops
 COPY models ./models
 COPY artifacts ./artifacts
 COPY .env.example ./.env.example
@@ -65,7 +66,7 @@ RUN groupadd --system appuser && \
     useradd --system --gid appuser --home /app appuser && \
     mkdir -p /app/alerts /app/cache /app/logs && \
     chown -R appuser:appuser /app/alerts /app/cache /app/logs && \
-    python -c "import xgboost, scapy, fastapi; print('Production runtime verified:', xgboost.__version__)"
+    python -c "import xgboost, scapy, fastapi, app.main; print('Production runtime verified:', xgboost.__version__)"
 
 USER appuser
 

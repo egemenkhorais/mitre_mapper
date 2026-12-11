@@ -39,6 +39,7 @@ VALID_PCAP_MAGICS: frozenset[bytes] = frozenset({
 PCAPNG_MAGIC = b"\x0a\x0d\x0d\x0a"
 TMP_DIR = Path("/tmp")
 _CHUNK_BYTES = 64 * 1024
+_MAX_TRACKED_IPS = 10_000
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -63,14 +64,26 @@ def _env_float(name: str, default: float, minimum: float = 0.1) -> float:
 
 
 def get_client_ip(request: Request) -> str:
-    """Read first valid client IP from X-Forwarded-For (Envoy proxy) or socket peer."""
-    xff = str(request.headers.get("x-forwarded-for") or "").strip()
-    if xff:
-        first_hop = xff.split(",", 1)[0].strip()
-        try:
-            return str(ipaddress.ip_address(first_hop))
-        except ValueError:
-            pass
+    """
+    Resolve client IP safely behind reverse proxies (e.g., Azure Container Apps Envoy).
+    When TRUSTED_PROXY_HOPS > 0, selects the right-most untrusted hop appended by
+    the proxy (`valid_ips[-trusted_hops]`), defeating client-spoofed left-most XFF entries.
+    """
+    trusted_hops = _env_int("TRUSTED_PROXY_HOPS", 1, minimum=0)
+    if trusted_hops > 0:
+        xff = str(request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            valid_ips: list[str] = []
+            for token in xff.split(","):
+                cand = token.strip()
+                if not cand:
+                    continue
+                try:
+                    valid_ips.append(str(ipaddress.ip_address(cand)))
+                except ValueError:
+                    continue
+            if valid_ips:
+                return valid_ips[-trusted_hops] if len(valid_ips) >= trusted_hops else valid_ips[0]
     if request.client and request.client.host:
         return str(request.client.host)
     return "127.0.0.1"
@@ -171,6 +184,21 @@ class RateLimiter:
         while q and q[0] < cutoff:
             q.popleft()
 
+    @classmethod
+    def _prune_map_locked(cls, buckets: dict[str, deque[float]], now: float) -> None:
+        if len(buckets) < _MAX_TRACKED_IPS:
+            return
+        stale_keys: list[str] = []
+        for ip, q in list(buckets.items()):
+            cls._prune_hour(q, now)
+            if not q:
+                stale_keys.append(ip)
+        for ip in stale_keys:
+            del buckets[ip]
+        while len(buckets) >= _MAX_TRACKED_IPS:
+            oldest_ip = next(iter(buckets))
+            del buckets[oldest_ip]
+
     def check_pcap_limit(self, client_ip: str) -> None:
         ip_cap = _env_int("RATE_LIMIT_IP_PER_HOUR", 3)
         global_cap = _env_int("RATE_LIMIT_GLOBAL_PCAPS_PER_DAY", 20)
@@ -178,6 +206,7 @@ class RateLimiter:
 
         with self._lock:
             self._rollover_day_locked()
+            self._prune_map_locked(self._pcap_ip_hits, now)
             q = self._pcap_ip_hits[client_ip]
             self._prune_hour(q, now)
             if len(q) >= ip_cap:
@@ -200,6 +229,7 @@ class RateLimiter:
 
         with self._lock:
             self._rollover_day_locked()
+            self._prune_map_locked(self._llm_ip_hits, now)
             q = self._llm_ip_hits[client_ip]
             self._prune_hour(q, now)
             if len(q) >= ip_cap:

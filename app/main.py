@@ -357,6 +357,8 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+_IS_PRODUCTION = os.getenv("APP_ENV", "local").strip().lower() == "production"
+
 app = FastAPI(
     title="MITRE ATT&CK Hybrid SOC Inference API",
     description=(
@@ -365,6 +367,9 @@ app = FastAPI(
     ),
     version="2.0.0",
     lifespan=lifespan,
+    docs_url=None if _IS_PRODUCTION else "/docs",
+    redoc_url=None if _IS_PRODUCTION else "/redoc",
+    openapi_url=None if _IS_PRODUCTION else "/openapi.json",
 )
 
 _RAW_CORS_ORIGINS = os.getenv("SOC_CORS_ORIGINS", "http://127.0.0.1:8765,http://localhost:8765")
@@ -379,7 +384,7 @@ app.add_middleware(
     allow_origins=_ALLOWED_CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "X-SOC-Token", "Authorization"],
+    allow_headers=["Content-Type", "X-SOC-Token", "Authorization", "X-Demo-Access-Code", "X-Turnstile-Token"],
 )
 
 
@@ -389,6 +394,9 @@ async def _security_headers_middleware(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if os.getenv("APP_ENV", "local").strip().lower() == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
@@ -543,9 +551,13 @@ _ALERT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+\.json$")
 
 
 def _require_soc_auth(request: Request) -> None:
-    """Allow loopback traffic locally; require SOC_API_TOKEN for remote callers."""
+    """
+    Allow loopback bypass ONLY in non-production local mode without proxy headers;
+    require SOC_API_TOKEN for all remote callers, proxied requests, or production deployments.
+    """
+    app_env = os.getenv("APP_ENV", "local").strip().lower()
     client_host = request.client.host if request.client else ""
-    if client_host in _LOOPBACK_CLIENTS:
+    if app_env != "production" and client_host in _LOOPBACK_CLIENTS and not request.headers.get("x-forwarded-for"):
         return
     token = os.getenv("SOC_API_TOKEN", "")
     if not token:
@@ -562,9 +574,9 @@ def _require_soc_auth(request: Request) -> None:
 
 
 class PcapAiAnalyzeRequest(BaseModel):
-    flows: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
-    turnstile_token: str | None = None
-    access_code: str | None = None
+    flows: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    turnstile_token: str | None = Field(default=None, max_length=2048)
+    access_code: str | None = Field(default=None, max_length=256)
 
 
 @app.get("/healthz")
@@ -675,7 +687,7 @@ async def ai_analyze_pcap_flows(request: Request, body: PcapAiAnalyzeRequest) ->
     return await asyncio.to_thread(run_on_demand_ai_analysis, body.flows)
 
 
-@app.get("/api/v1/health")
+@app.get("/api/v1/health", dependencies=[Depends(_require_soc_auth)])
 async def health_check() -> dict[str, Any]:
     try:
         _load_models_if_needed()

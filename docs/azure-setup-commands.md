@@ -90,7 +90,7 @@ az ad sp create-for-rbac \
 
 Çıktıyı GitHub deposunda `Settings → Secrets and variables → Actions` altında:
 - **Secret:** `AZURE_CREDENTIALS`
-- **Variables:** `AZURE_CONTAINER_APP_NAME=ca-mitre-mapper`, `AZURE_RESOURCE_GROUP=rg-mitre-mapper-demo`
+- **Variables:** `AZURE_DEPLOY_ENABLED=true`, `AZURE_CONTAINER_APP_NAME=ca-mitre-mapper`, `AZURE_RESOURCE_GROUP=rg-mitre-mapper-demo`
 olarak kaydedin.
 
 ---

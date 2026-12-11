@@ -84,6 +84,12 @@ def is_llm_enabled() -> bool:
     return _env_bool("LLM_ENABLED", True)
 
 
+def _redact_secret(text: str, secret: str) -> str:
+    if secret and len(secret) >= 6 and secret != "ollama":
+        return text.replace(secret, "[REDACTED]")
+    return text
+
+
 def _is_azure(cfg: LLMConfig) -> bool:
     url_low = cfg.base_url.lower()
     return cfg.provider in ("azure", "azure_openai") or "azure.com" in url_low or "services.ai.azure.com" in url_low
@@ -193,10 +199,11 @@ def chat_completion(
             err_detail = exc.read().decode("utf-8", errors="ignore")[:300]
         except Exception:
             err_detail = str(exc)
+        safe_err = _redact_secret(err_detail or str(exc), cfg.api_key)
         return {
             "status": "error",
             "reason": f"http_{exc.code}",
-            "error": err_detail or str(exc),
+            "error": safe_err,
             "content": "",
             "model": target_model,
             "provider": cfg.provider,
@@ -205,7 +212,7 @@ def chat_completion(
         return {
             "status": "error",
             "reason": "llm_request_failed",
-            "error": str(exc),
+            "error": _redact_secret(str(exc), cfg.api_key),
             "content": "",
             "model": target_model,
             "provider": cfg.provider,

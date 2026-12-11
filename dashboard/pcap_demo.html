@@ -337,7 +337,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const { demos } = await (await fetch('/api/v1/demos')).json();
     const box = document.getElementById('demo-buttons');
     box.innerHTML = (demos || []).map(d => `
-      <button onclick="loadDemo('${esc(d.id)}')" class="text-left p-3.5 rounded-lg border border-slate-800 bg-slate-950/80 hover:border-cyan-600 transition">
+      <button type="button" data-demo-id="${esc(d.id)}" class="text-left p-3.5 rounded-lg border border-slate-800 bg-slate-950/80 hover:border-cyan-600 transition">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs font-bold text-white">${esc(d.title)}</span>
           <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">0 Token</span>
@@ -346,6 +346,10 @@ window.addEventListener('DOMContentLoaded', async () => {
         <div class="text-[10px] font-mono text-slate-500 mt-2">Akış: ${esc(d.flow_count)} | Anomali: ${esc(d.anomalous_flows)} | MITRE: ${esc((d.techniques || []).join(', '))}</div>
       </button>
     `).join('');
+    box.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-demo-id]');
+      if (btn && btn.dataset.demoId) loadDemo(btn.dataset.demoId);
+    });
   } catch (_) {}
 });
 </script>

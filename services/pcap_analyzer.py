@@ -7,6 +7,7 @@ for low-cost container deployments (2 GiB RAM, zero Redis dependency for uploads
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import uuid
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.parse import unquote_plus
 
 import joblib
 import numpy as np
@@ -30,7 +32,7 @@ from scapy.utils import PcapNgReader, PcapReader
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 from core.correlation_engine import correlate
-from core.layer2_runtime import Layer2PayloadClassifier
+from core.layer2_runtime import Layer2PayloadClassifier, _heuristic_payload_check
 from core.netflowautomationtest import (
     create_flow,
     detect_l7_protocol,
@@ -47,7 +49,7 @@ from core.netflowautomationtest import (
     update_tcp_statistics,
     validate_feature_schema,
 )
-from core.prompt_safety import UNTRUSTED_NOTICE, wrap_untrusted
+from core.prompt_safety import UNTRUSTED_NOTICE, detect_prompt_injection, wrap_untrusted
 from core.zeek_features import extract_dns_vector, fast_predict_proba
 from services.llm_client import LLMConfig, chat_completion
 from services.security_guards import PCAPNG_MAGIC, safe_unlink_temp_pcap
@@ -65,6 +67,7 @@ _HTTP_REQ_RE = re.compile(
 )
 _SSH_BANNER_RE = re.compile(rb"^SSH-\d+\.\d+-")
 _MAX_STREAM_PACKETS = 50_000
+_MAX_UNIQUE_FLOWS = 5_000
 
 _MITRE_TECH_MAP: dict[str, dict[str, str]] = {
     "sql_injection": {"id": "T1190", "name": "Exploit Public-Facing Application (SQLi)", "tactic": "Initial Access"},
@@ -178,7 +181,14 @@ def _extract_tshark_http_by_port(pcap_path: Path) -> dict[int, dict[str, Any]]:
         "-e", "http.user_agent", "-c", "100",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, shell=False)
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            shell=False,
+        )
     except Exception:
         return {}
     if proc.returncode != 0 or not proc.stdout.strip():
@@ -314,6 +324,7 @@ def analyze_pcap_file(
         flow_dns: dict[tuple[str, str, int, int, int], str] = {}
         flow_ssh: set[tuple[str, str, int, int, int]] = set()
         packet_count = 0
+        flows_truncated = False
 
         with _open_streaming_reader(path_obj) as reader:
             for pkt in reader:
@@ -336,6 +347,9 @@ def analyze_pcap_file(
                 elif rev_key in flows:
                     fkey, direction = rev_key, "out"
                 else:
+                    if len(flows) >= _MAX_UNIQUE_FLOWS:
+                        flows_truncated = True
+                        continue
                     fkey, direction = fwd_key, "in"
                     flows[fkey] = create_flow(src_ip, dst_ip, sport, dport, proto, float(pkt.time))
 
@@ -387,6 +401,7 @@ def analyze_pcap_file(
                     "total_flows": 0,
                     "anomalous_flows": 0,
                     "benign_flows": 0,
+                    "flows_truncated": False,
                     "processing_ms": round((time.perf_counter() - started) * 1000.0, 2),
                     "tactics_detected": [],
                     "techniques_detected": [],
@@ -418,7 +433,7 @@ def analyze_pcap_file(
                 l1_labels[i] = cls_names[idx] if idx < len(cls_names) else "Benign"
                 l1_confs[i] = float(prob_mat[i, idx])
 
-        # Vectorized Layer 2 HTTP batch inference
+        # Vectorized Layer 2 HTTP batch inference (with deterministic heuristic fallback)
         http_keys = [k for k in flow_keys if k in flow_http]
         l2_by_key: dict[tuple[str, str, int, int, int], dict[str, Any]] = {}
         if http_keys and REGISTRY.l2_classifier is not None:
@@ -435,6 +450,31 @@ def analyze_pcap_file(
             l2_res_list = REGISTRY.l2_classifier.classify_http_batch(l2_items)
             for k, res in zip(http_keys, l2_res_list):
                 l2_by_key[k] = res.to_dict()
+        elif http_keys:
+            for k in http_keys:
+                h = flow_http[k]
+                hdrs = h.get("headers") or {}
+                raw_txt = " ".join(
+                    part for part in (
+                        str(h.get("method") or ""),
+                        str(h.get("path") or ""),
+                        str(h.get("query") or ""),
+                        str(h.get("body") or ""),
+                        str(hdrs.get("user-agent") or "") if isinstance(hdrs, Mapping) else "",
+                    )
+                    if part
+                )
+                norm_txt = " ".join(unquote_plus(html.unescape(raw_txt.replace("\x00", " "))).split())[:16384]
+                h_lbl, h_conf, _ = _heuristic_payload_check(norm_txt)
+                if h_lbl:
+                    l2_by_key[k] = {
+                        "status": "classified",
+                        "label": h_lbl,
+                        "confidence": h_conf,
+                        "score": int(round(h_conf * 40)),
+                    }
+                else:
+                    l2_by_key[k] = {"status": "classified", "label": "benign", "confidence": 0.90, "score": 0}
 
         # Vectorized DNS inference
         dns_keys = [k for k in flow_keys if k in flow_dns and flow_dns[k]]
@@ -548,6 +588,7 @@ def analyze_pcap_file(
                 "total_flows": len(flow_keys),
                 "anomalous_flows": anomalous_count,
                 "benign_flows": len(flow_keys) - anomalous_count,
+                "flows_truncated": flows_truncated,
                 "processing_ms": round((time.perf_counter() - started) * 1000.0, 2),
                 "tactics_detected": sorted(tactics_set),
                 "techniques_detected": sorted(techniques_set),
@@ -562,6 +603,13 @@ def analyze_pcap_file(
             safe_unlink_temp_pcap(path_obj)
 
 
+def _clamp_risk_score(val: Any) -> int:
+    try:
+        return max(0, min(100, int(float(val or 0))))
+    except (TypeError, ValueError):
+        return 0
+
+
 def run_on_demand_ai_analysis(flows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """
     On-demand LLM triage over at most LLM_MAX_FLOWS_PER_PCAP highest-risk flows,
@@ -570,34 +618,50 @@ def run_on_demand_ai_analysis(flows: Sequence[Mapping[str, Any]]) -> dict[str, A
     cfg = LLMConfig.from_env()
     ranked = sorted(
         [dict(f) for f in flows if str(f.get("decision") or "").upper() != "BENIGN"],
-        key=lambda x: int(x.get("risk_score") or 0),
+        key=lambda x: _clamp_risk_score(x.get("risk_score")),
         reverse=True,
     )
     selected = ranked[: cfg.max_flows_per_pcap] or [dict(f) for f in flows[: cfg.max_flows_per_pcap]]
 
-    compact_flows = [
-        {
-            "flow_id": f.get("flow_id"),
-            "src": f"{f.get('src_ip')}:{f.get('src_port')}",
-            "dst": f"{f.get('dst_ip')}:{f.get('dst_port')}",
-            "proto": f.get("protocol"),
-            "label": f.get("label"),
-            "risk_score": f.get("risk_score"),
-            "mitre": (f.get("mitre") or {}).get("id"),
-            "http": str((f.get("http_evidence") or {}).get("uri") or "")[:180] if f.get("http_evidence") else None,
-            "dns": (f.get("dns_evidence") or {}).get("query") if f.get("dns_evidence") else None,
-            "behaviors": [b.get("behavior") for b in (f.get("behavioral_findings") or []) if isinstance(b, dict)],
-        }
-        for f in selected
-    ]
+    compact_flows = []
+    for f in selected:
+        http_ev = f.get("http_evidence") if isinstance(f.get("http_evidence"), Mapping) else {}
+        dns_ev = f.get("dns_evidence") if isinstance(f.get("dns_evidence"), Mapping) else {}
+        mitre_ev = f.get("mitre") if isinstance(f.get("mitre"), Mapping) else {}
+        beh_raw = f.get("behavioral_findings") if isinstance(f.get("behavioral_findings"), list) else []
+        compact_flows.append({
+            "flow_id": str(f.get("flow_id") or "")[:32],
+            "src": f"{str(f.get('src_ip') or '')[:45]}:{str(f.get('src_port') or '')[:8]}",
+            "dst": f"{str(f.get('dst_ip') or '')[:45]}:{str(f.get('dst_port') or '')[:8]}",
+            "proto": str(f.get("protocol") or "")[:12],
+            "label": str(f.get("label") or "")[:64],
+            "risk_score": _clamp_risk_score(f.get("risk_score")),
+            "mitre": str(mitre_ev.get("id") or "")[:24],
+            "http": str(http_ev.get("uri") or "")[:160] if http_ev else None,
+            "dns": str(dns_ev.get("query") or "")[:120] if dns_ev else None,
+            "behaviors": [
+                str(b.get("behavior") or "")[:48]
+                for b in beh_raw[:5]
+                if isinstance(b, Mapping) and b.get("behavior")
+            ],
+        })
+
+    pi_hits = detect_prompt_injection(compact_flows)
+    pi_detected = bool(pi_hits)
+    pi_warning = (
+        ["GÜVENLİK UYARISI: PCAP akış kanıtı içinde prompt-injection girişimi tespit edildi; yüksek öncelikli saldırı göstergesi olarak değerlendirin."]
+        if pi_detected
+        else []
+    )
 
     if not cfg.enabled:
         return {
             "status": "disabled",
             "analyzed_flow_count": len(selected),
+            "prompt_injection_detected": pi_detected,
             "executive_summary": "LLM katmanı kapalı (LLM_ENABLED=false); yalnızca deterministik ML + MITRE sonuçları gösteriliyor.",
             "flow_assessments": [],
-            "recommended_actions": ["Şüpheli kaynak IP'leri inceleyin ve ilgili MITRE tekniklerine göre WAF/firewall kuralları uygulayın."],
+            "recommended_actions": (pi_warning + ["Şüpheli kaynak IP'leri inceleyin ve ilgili MITRE tekniklerine göre WAF/firewall kuralları uygulayın."])[:5],
             "model": cfg.model,
             "provider": cfg.provider,
         }
@@ -623,9 +687,10 @@ def run_on_demand_ai_analysis(flows: Sequence[Mapping[str, Any]]) -> dict[str, A
             "status": "degraded",
             "reason": res.get("reason") or "llm_unavailable",
             "analyzed_flow_count": len(selected),
+            "prompt_injection_detected": pi_detected,
             "executive_summary": f"AI analizi geçici olarak kullanılamıyor ({res.get('reason')}); ML + MITRE bulguları tam olarak geçerlidir.",
             "flow_assessments": [],
-            "recommended_actions": ["Yüksek risk skorlu akışlar için MITRE ATT&CK matrisindeki teknikleri önceliklendirin."],
+            "recommended_actions": (pi_warning + ["Yüksek risk skorlu akışlar için MITRE ATT&CK matrisindeki teknikleri önceliklendirin."])[:5],
             "model": cfg.model,
             "provider": cfg.provider,
         }
@@ -643,12 +708,14 @@ def run_on_demand_ai_analysis(flows: Sequence[Mapping[str, Any]]) -> dict[str, A
             except json.JSONDecodeError:
                 parsed = {}
 
+    model_actions = [str(a) for a in (parsed.get("recommended_actions") or [])[:5]]
     return {
         "status": "completed",
         "analyzed_flow_count": len(selected),
+        "prompt_injection_detected": pi_detected,
         "executive_summary": str(parsed.get("executive_summary") or raw_text[:350] or "AI analizi tamamlandı."),
         "flow_assessments": list(parsed.get("flow_assessments") or [])[: cfg.max_flows_per_pcap],
-        "recommended_actions": [str(a) for a in (parsed.get("recommended_actions") or [])[:5]],
+        "recommended_actions": (pi_warning + model_actions)[:5],
         "model": res.get("model") or cfg.model,
         "provider": cfg.provider,
     }
