@@ -116,6 +116,9 @@ def train() -> dict[str, Any]:
 
     raw_weights = compute_sample_weight(class_weight="balanced", y=y_train)
     sample_weights = np.clip(raw_weights, 0.25, 12.0)
+    local_mask = train_df["source"].astype(str) == "local_benign"
+    if local_mask.any():
+        sample_weights[local_mask.to_numpy()] *= 4.0
 
     params = {
         "n_estimators": 350,

@@ -1,23 +1,23 @@
 {
   "schema_version": "zeek_v2",
-  "train_rows": 90548,
-  "test_rows": 22644,
+  "train_rows": 90547,
+  "test_rows": 22645,
   "num_features": 24,
   "num_classes": 8,
-  "train_seconds": 4.51,
-  "holdout_accuracy": 0.9951,
-  "holdout_balanced_accuracy": 0.9841,
-  "holdout_macro_f1": 0.98,
-  "real_only_test_macro_f1": 0.9034,
-  "local_benign_total": 26,
-  "local_benign_false_positives": 0,
-  "local_benign_fpr": 0.0,
-  "single_row_latency_ms": 0.59,
+  "train_seconds": 4.48,
+  "holdout_accuracy": 0.9945,
+  "holdout_balanced_accuracy": 0.9834,
+  "holdout_macro_f1": 0.9764,
+  "real_only_test_macro_f1": 0.878,
+  "local_benign_total": 1225,
+  "local_benign_false_positives": 19,
+  "local_benign_fpr": 0.0155,
+  "single_row_latency_ms": 0.599,
   "per_class": {
     "Benign": {
-      "precision": 0.9963,
-      "recall": 0.9984,
-      "f1": 0.9974,
+      "precision": 0.9997,
+      "recall": 0.9966,
+      "f1": 0.9981,
       "support": 7000
     },
     "Brute_Force": {
@@ -28,44 +28,44 @@
     },
     "C2_Beaconing": {
       "precision": 0.9997,
-      "recall": 0.9916,
-      "f1": 0.9956,
-      "support": 2992
+      "recall": 1.0,
+      "f1": 0.9998,
+      "support": 2993
     },
     "DoS_DDoS": {
-      "precision": 0.999,
+      "precision": 1.0,
       "recall": 1.0,
-      "f1": 0.9995,
+      "f1": 1.0,
       "support": 974
     },
     "Exfiltration": {
-      "precision": 0.9887,
-      "recall": 0.961,
-      "f1": 0.9746,
+      "precision": 0.9876,
+      "recall": 0.957,
+      "f1": 0.9721,
       "support": 1000
     },
     "Lateral_Movement": {
-      "precision": 0.9385,
-      "recall": 0.936,
-      "f1": 0.9372,
+      "precision": 0.8763,
+      "recall": 0.9253,
+      "f1": 0.9001,
       "support": 375
     },
     "Reconnaissance": {
-      "precision": 0.9978,
-      "recall": 0.9986,
-      "f1": 0.9982,
+      "precision": 0.9946,
+      "recall": 0.9946,
+      "f1": 0.9946,
       "support": 5000
     },
     "Web_Exploitation": {
-      "precision": 0.8925,
-      "recall": 0.9868,
-      "f1": 0.9373,
+      "precision": 0.9039,
+      "recall": 0.9934,
+      "f1": 0.9465,
       "support": 303
     }
   },
   "quality_gates": {
     "macro_f1_ge_0_90": true,
-    "local_benign_fpr_lt_0_01": true,
+    "local_benign_fpr_lt_0_01": false,
     "latency_lt_5ms": true
   }
 }

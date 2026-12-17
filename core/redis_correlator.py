@@ -8,6 +8,7 @@ deduplication, and atomic alert JSON persistence compatible with `soc_store.py`.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -26,6 +27,15 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ALERTS_DIR = BASE_DIR / "alerts"
 
 _FAILED_CONN_STATES = frozenset({"S0", "REJ", "RSTO", "RSTOS0", "SH"})
+_NON_BURST_ROUTINE_PORTS = frozenset({53, 123, 5353})
+
+
+def _is_private_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        return False
 _HTTP_PORTS = frozenset({80, 443, 3000, 5000, 8000, 8008, 8080, 8081, 8443, 8765, 8888, 9000})
 _AUTH_TOKENS = ("/login", "/signin", "/auth", "/session", "/token")
 _SENSITIVE_TOKENS = (
@@ -280,7 +290,7 @@ class RedisCorrelator:
                     },
                 }
             )
-        elif max_flows_single >= 15 and top_port not in _HTTP_PORTS:
+        elif max_flows_single >= 15 and top_port not in _HTTP_PORTS and top_port not in _NON_BURST_ROUTINE_PORTS:
             mitre_id = "T1499" if failed_ratio >= 0.4 else "T1071"
             behavioral_findings.append(
                 {
@@ -298,10 +308,11 @@ class RedisCorrelator:
                 }
             )
 
-        # 3) Asymmetric Data Exfiltration (T1041)
+        # 3) Asymmetric Data Exfiltration (T1041) — exclude public-to-private inbound downloads to ephemeral ports
         orig_bytes = safe_float(conn_record.get("orig_bytes"), 0.0)
         resp_bytes = safe_float(conn_record.get("resp_bytes"), 0.0)
-        if orig_bytes >= 250_000 and (orig_bytes / (resp_bytes + 1.0)) >= 15.0:
+        is_inbound_download = (not _is_private_ip(orig_h)) and _is_private_ip(resp_h) and resp_p >= 32768
+        if not is_inbound_download and orig_bytes >= 250_000 and (orig_bytes / (resp_bytes + 1.0)) >= 15.0:
             behavioral_findings.append(
                 {
                     "behavior": "asymmetric_data_exfiltration",

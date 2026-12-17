@@ -23,13 +23,13 @@
     "ja4_alpn_missing",
     "dst_port_nonstandard_tls"
   ],
-  "train_seconds": 0.34,
+  "train_seconds": 0.33,
   "holdout_accuracy": 0.9933,
   "holdout_macro_f1": 0.9935,
   "benign_fpr": 0.0127,
-  "local_benign_ssl_total": 18,
+  "local_benign_ssl_total": 456,
   "local_benign_ssl_fp": 1,
-  "single_row_latency_ms": 0.119,
+  "single_row_latency_ms": 0.11,
   "per_class": {
     "Benign": {
       "precision": 0.9963,

@@ -155,8 +155,27 @@ def test_outbound_routine_tls_whatsapp_suppressed(tmp_path: Path, monkeypatch: p
     assert cw.process_one(tls_rec) is None
     assert cw.process_one(whatsapp_rec) is None
 
-    # Public-to-private inbound flow must NOT be suppressed by the outbound guard
-    inbound_attack = {**tls_rec, "uid": "CInbound001", "id.orig_h": "185.220.101.46", "id.resp_h": "192.168.0.32"}
+    # Public-to-private inbound attack flow must NOT be suppressed by the outbound guard
+    inbound_attack = {
+        "ts": 1796633090.36,
+        "uid": "CInbound001",
+        "id.orig_h": "185.220.101.46",
+        "id.resp_h": "192.168.0.32",
+        "id.orig_p": 63346,
+        "id.resp_p": 443,
+        "proto": "udp",
+        "service": "-",
+        "duration": 0.12,
+        "orig_bytes": 19200,
+        "resp_bytes": 0,
+        "conn_state": "S0",
+        "missed_bytes": 0,
+        "history": "D",
+        "orig_pkts": 300,
+        "orig_ip_bytes": 27600,
+        "resp_pkts": 0,
+        "resp_ip_bytes": 0,
+    }
     assert cw.process_one(inbound_attack) is not None
 
 

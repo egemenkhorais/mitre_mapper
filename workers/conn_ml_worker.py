@@ -242,11 +242,6 @@ class ConnMlWorker:
             )
             alert_confidence = confidence
             retained_reason = None
-        elif xgb_label_eff != "Benign" and confidence >= 0.60:
-            decision = "REVIEW"
-            final_label = xgb_label_eff
-            alert_confidence = confidence
-            retained_reason = "medium_confidence_zeek_flow"
         elif behavioral_findings:
             decision = "BEHAVIOR_ALERT"
             final_label, beh_conf = _behavior_soc_label(behavioral_findings)
@@ -257,6 +252,11 @@ class ConnMlWorker:
                 payload_result=payload_result,
                 behavioral_findings=behavioral_findings,
             )
+        elif xgb_label_eff != "Benign" and confidence >= 0.60:
+            decision = "REVIEW"
+            final_label = xgb_label_eff
+            alert_confidence = confidence
+            retained_reason = "medium_confidence_zeek_flow"
         else:
             return None
 

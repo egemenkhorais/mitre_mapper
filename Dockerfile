@@ -52,7 +52,7 @@ COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 
 ARG HF_MODEL_REPO="khoraiss/mitre-mapper-models"
-ARG HF_MODEL_REV="a94a078f9f22b49446b0c346401e8bb601acf2bb"
+ARG HF_MODEL_REV="fa69fa92db0e8c5330f974259035b0f78826c580"
 
 COPY app ./app
 COPY core ./core

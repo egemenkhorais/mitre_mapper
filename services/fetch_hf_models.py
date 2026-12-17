@@ -22,7 +22,7 @@ from typing import Mapping
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_HF_REPO = "khoraiss/mitre-mapper-models"
-DEFAULT_HF_REVISION = "a94a078f9f22b49446b0c346401e8bb601acf2bb"
+DEFAULT_HF_REVISION = "fa69fa92db0e8c5330f974259035b0f78826c580"
 
 # Production PCAP Web Demo runtime models (artifacts/ + models/)
 PROD_MODEL_MANIFEST: dict[str, str] = {
@@ -35,7 +35,7 @@ PROD_MODEL_MANIFEST: dict[str, str] = {
 
 # Optional live Zeek NDR models (fetched with --all)
 EXTRA_ZEEK_MANIFEST: dict[str, str] = {
-    "artifacts/xgb_zeek_v2.joblib": "1fa11ce296352405f35ef0c8d700993fb7506c20362afca448c49ae7478fce60",
+    "artifacts/xgb_zeek_v2.joblib": "14dbc138e3aa8000d733feee7e052bb97160072e4958e434a4545ef68ee7da43",
     "models/ssl_zeek_detector_v2.joblib": "812fb5398e6182eb22dc06f28f7fa83d7ae7ff4f6d1ff8f0641921501fa70520",
 }
 

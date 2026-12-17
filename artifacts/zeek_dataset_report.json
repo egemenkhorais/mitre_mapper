@@ -49,21 +49,21 @@
     "Web_Exploitation": 1515
   },
   "source_distribution": {
-    "uwf_zeek": 58833,
-    "iot23_3_conn.log": 22941,
-    "iot23_34_conn.log": 11753,
-    "iot23_8_conn.log": 10370,
+    "uwf_zeek": 57934,
+    "iot23_3_conn.log": 22787,
+    "iot23_34_conn.log": 11690,
+    "iot23_8_conn.log": 10297,
     "zeek_pcap_exfiltration": 4980,
     "zeek_pcap_dos_ddos": 1707,
     "zeek_pcap_web_exploitation": 1271,
+    "local_benign": 1225,
     "zeek_pcap_lateral_movement": 1074,
-    "iot23_44_conn.log": 237,
-    "local_benign": 26
+    "iot23_44_conn.log": 227
   },
   "split_counts": {
-    "train": 90548,
-    "test": 22644
+    "train": 90547,
+    "test": 22645
   },
   "session_group_overlap_between_train_and_test": 0,
-  "local_benign_rows": 26
+  "local_benign_rows": 1225
 }
