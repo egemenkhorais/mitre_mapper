@@ -110,6 +110,6 @@ curl -fsS "https://<FQDN>/healthz"
 
 ---
 
-## 5. ML Modelleri Notu (`ghcr.io` Build)
+## 5. ML Modelleri Notu (`ghcr.io` Build & Hugging Face)
 
-`.gitignore` dosyasında büyük dosyaları dışlamak için `*.joblib` yer almaktadır. GitHub Actions üzerinden `ghcr.io` imajı derlerken gereken ML modellerinin (`artifacts/xgb_nfv2_model.joblib`, `artifacts/label_encoder.joblib`, `artifacts/feature_names.joblib`, `models/http_zeek_tfidf_v2.joblib`, `models/dns_zeek_detector_v2.joblib`) ya üretim dalında Git LFS / istisna ile takip edilmesi ya da build sırasında bir release/artifact deposundan indirilmesi gerekir.
+`.gitignore` dosyasında büyük dosyaları dışlamak için `*.joblib` yer almaktadır. `Dockerfile`, build aşamasında `services/fetch_hf_models.py` aracılığıyla sabitlenmiş commit SHA'dan (`khoraiss/mitre-mapper-models`) gereken tüm üretim ML modellerini (`xgb_nfv2_model.joblib`, `label_encoder.joblib`, `feature_names.joblib`, `http_zeek_tfidf_v2.joblib`, `dns_zeek_detector_v2.joblib`) otomatik indirir ve her birinin SHA256 özetini doğrulayarak imaja gömer. Dolayısıyla GitHub Actions üzerinden tek tıkla tam ML destekli `ghcr.io` imajı üretilir.

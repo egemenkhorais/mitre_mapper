@@ -334,3 +334,41 @@ def test_ai_analysis_prompt_injection_and_secret_redaction(monkeypatch: pytest.M
     assert err_out["status"] == "error"
     assert "super-secret-az-token-12345" not in err_out["error"]
     assert "[REDACTED]" in err_out["error"]
+
+
+def test_fetch_hf_models_sha256_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import hashlib
+    import services.fetch_hf_models as hf_fetch
+
+    good_bytes = b"verified-model-payload-v1"
+    good_sha = hashlib.sha256(good_bytes).hexdigest()
+    manifest = {"models/demo_model.joblib": good_sha}
+
+    class _FakeResp:
+        def __init__(self, payload: bytes):
+            self._buf = io.BytesIO(payload)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, size: int = -1) -> bytes:
+            return self._buf.read(size)
+
+    # 1) Verified download succeeds and caches on second run
+    monkeypatch.setattr(hf_fetch.urllib.request, "urlopen", lambda req, **kw: _FakeResp(good_bytes))
+    res1 = hf_fetch.fetch_and_verify_models(base_dir=tmp_path, manifest=manifest)
+    assert res1 == {"models/demo_model.joblib": "downloaded"}
+    assert (tmp_path / "models/demo_model.joblib").read_bytes() == good_bytes
+
+    res2 = hf_fetch.fetch_and_verify_models(base_dir=tmp_path, manifest=manifest)
+    assert res2 == {"models/demo_model.joblib": "cached"}
+
+    # 2) Tampered bytes must raise ValueError and leave no partial file behind
+    (tmp_path / "models/demo_model.joblib").unlink()
+    monkeypatch.setattr(hf_fetch.urllib.request, "urlopen", lambda req, **kw: _FakeResp(b"TAMPERED-PAYLOAD"))
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        hf_fetch.fetch_and_verify_models(base_dir=tmp_path, manifest=manifest)
+    assert not (tmp_path / "models/demo_model.joblib").exists()

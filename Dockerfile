@@ -51,6 +51,9 @@ COPY --from=builder /opt/venv /opt/venv
 
 WORKDIR /app
 
+ARG HF_MODEL_REPO="khoraiss/mitre-mapper-models"
+ARG HF_MODEL_REV="a94a078f9f22b49446b0c346401e8bb601acf2bb"
+
 COPY app ./app
 COPY core ./core
 COPY services ./services
@@ -62,11 +65,12 @@ COPY models ./models
 COPY artifacts ./artifacts
 COPY .env.example ./.env.example
 
-RUN groupadd --system appuser && \
+RUN python services/fetch_hf_models.py --repo "${HF_MODEL_REPO}" --revision "${HF_MODEL_REV}" && \
+    groupadd --system appuser && \
     useradd --system --gid appuser --home /app appuser && \
     mkdir -p /app/alerts /app/cache /app/logs && \
     chown -R appuser:appuser /app/alerts /app/cache /app/logs && \
-    python -c "import xgboost, scapy, fastapi, app.main; print('Production runtime verified:', xgboost.__version__)"
+    python -c "import xgboost, scapy, fastapi, app.main; from services.pcap_analyzer import REGISTRY; REGISTRY.ensure_loaded(); assert REGISTRY.xgb_model is not None and REGISTRY.l2_classifier is not None and REGISTRY.dns_model is not None; print('Production runtime + HF ML models verified:', xgboost.__version__)"
 
 USER appuser
 
