@@ -26,9 +26,18 @@ from pathlib import Path
 from urllib.parse import unquote
 
 try:
-    from prompt_safety import UNTRUSTED_NOTICE, wrap_untrusted
+    from prompt_safety import UNTRUSTED_NOTICE, detect_prompt_injection, wrap_untrusted
 except ImportError:  # pragma: no cover
-    from core.prompt_safety import UNTRUSTED_NOTICE, wrap_untrusted
+    from core.prompt_safety import UNTRUSTED_NOTICE, detect_prompt_injection, wrap_untrusted
+
+try:
+    from soar_enrichment import enrich_alert_context
+    from soar_policy import ActionQueueStore, PolicyEngine
+    from soar_rules import generate_rule_bundle
+except ImportError:  # pragma: no cover
+    from core.soar_enrichment import enrich_alert_context
+    from core.soar_policy import ActionQueueStore, PolicyEngine
+    from core.soar_rules import generate_rule_bundle
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 ALERTS_DIR = BASE_DIR / "alerts"
@@ -403,6 +412,87 @@ def _deterministic_fallback_plan(agent_input: dict) -> dict:
     }
 
 
+def execute_soar_tool(tool_name: str, args: dict) -> dict:
+    """Safely invoke a registered SOAR tool by name with validated kwargs."""
+    func = AVAILABLE_TOOLS.get(str(tool_name or "").strip())
+    if func is None:
+        return {"tool": str(tool_name), "status": "error", "error": f"Unknown tool: {tool_name}"}
+    return func(**(args or {}))
+
+
+def _remove_records(file_path: Path, predicate) -> int:
+    with _file_lock:
+        if not file_path.is_file():
+            return 0
+        try:
+            records = json.loads(file_path.read_text(encoding="utf-8"))
+        except Exception:
+            return 0
+        if not isinstance(records, list):
+            return 0
+        kept = [r for r in records if not predicate(r)]
+        removed = len(records) - len(kept)
+        if removed > 0:
+            tmp = file_path.with_name(file_path.name + ".tmp")
+            tmp.write_text(json.dumps(kept, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+            tmp.replace(file_path)
+        return removed
+
+
+def rollback_soar_action(action_entry: dict) -> dict:
+    """Reverse a previously executed SOAR containment action safely."""
+    tool = str(action_entry.get("tool") or "")
+    params = action_entry.get("params") or {}
+    exec_res = action_entry.get("execution_result") or {}
+
+    if tool == "block_ip":
+        ip_str = str(exec_res.get("target_ip") or params.get("ip") or "").strip()
+        removed = _remove_records(
+            BLOCKED_IPS_FILE,
+            lambda r: isinstance(r, dict) and str(r.get("target_ip") or r.get("ip") or "") == ip_str,
+        )
+        pf_mode = "simulated_rollback"
+        try:
+            parsed = ipaddress.ip_address(ip_str)
+            if not DRY_RUN_FIREWALL and parsed.is_global and not parsed.is_multicast:
+                proc = subprocess.run(
+                    ["sudo", "pfctl", "-t", "mitre_soc_blocklist", "-T", "delete", str(parsed)],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    shell=False,
+                )
+                pf_mode = "executed_pfctl_delete" if proc.returncode == 0 else "pfctl_delete_failed"
+        except Exception:
+            pass
+        return {"tool": tool, "status": "rolled_back", "target_ip": ip_str, "removed_entries": removed, "mode": pf_mode}
+
+    if tool == "rate_limit_source":
+        ip_str = str(exec_res.get("target_ip") or params.get("ip") or "").strip()
+        removed = _remove_records(
+            RATE_LIMITS_FILE,
+            lambda r: isinstance(r, dict) and str(r.get("target_ip") or r.get("ip") or "") == ip_str,
+        )
+        return {"tool": tool, "status": "rolled_back", "target_ip": ip_str, "removed_entries": removed}
+
+    if tool == "add_waf_rule":
+        pat = str(exec_res.get("blocked_pattern_raw") or params.get("payload_pattern") or "")
+        pat_dec = str(exec_res.get("blocked_pattern_decoded") or "")
+        removed = _remove_records(
+            WAF_RULES_FILE,
+            lambda r: isinstance(r, dict) and (
+                (pat and r.get("blocked_pattern_raw") == pat)
+                or (pat_dec and r.get("blocked_pattern_decoded") == pat_dec)
+            ),
+        )
+        return {"tool": tool, "status": "rolled_back", "pattern": pat[:120], "removed_entries": removed}
+
+    if tool == "isolate_endpoint":
+        return {"tool": tool, "status": "rolled_back", "released_host": str(params.get("host_ip") or "")}
+
+    return {"tool": tool, "status": "rolled_back", "note": "No external state to revert."}
+
+
 def skipped_action(status: str, reason: str, message: str) -> dict:
     return {
         "status": status,
@@ -416,12 +506,15 @@ def skipped_action(status: str, reason: str, message: str) -> dict:
     }
 
 
-def run_action_agent(metadata: dict, force: bool = False) -> dict:
+def run_action_agent(metadata: dict, force: bool = False, alerts_dir: Path | str | None = None) -> dict:
     """
-    Alert metadata sözlüğünü alır, Qwen3:8b SOAR Ajanı ile aksiyon planı
-    oluşturur, araçları çalıştırır ve ayrıntılı raporu döndürür.
+    Alert metadata sözlüğünü alır; Tier-0 deterministik zenginleştirme,
+    kural üretimi (Suricata/Sigma/WAF), 3-kademeli Policy Engine (HITL + Rollback)
+    ve hibrit Qwen SOAR planlaması ile savunma aksiyonlarını yönetir.
     """
     started = time.perf_counter()
+    active_alerts_dir = Path(alerts_dir) if alerts_dir is not None else ALERTS_DIR
+    queue_store = ActionQueueStore(alerts_dir=active_alerts_dir)
     validation = metadata.get("threat_validation") or {}
     verdict = validation.get("verdict")
     val_conf = float(validation.get("confidence") or 0.0)
@@ -444,6 +537,21 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
     layer2 = metadata.get("layer2") or {}
     behavioral_findings = metadata.get("behavioral_findings") or []
 
+    # Tier-0 deterministic pre-enrichment & prompt-injection check
+    enrichment = enrich_alert_context(metadata, alerts_dir=active_alerts_dir)
+    pi_hits = detect_prompt_injection({
+        "http_evidence": http_ev,
+        "dns_evidence": metadata.get("dns_evidence"),
+        "ssl_evidence": metadata.get("ssl_evidence"),
+        "protocol_evidence": metadata.get("protocol_evidence"),
+    })
+    prompt_injection_detected = bool(pi_hits)
+    generated_rules = generate_rule_bundle(
+        metadata,
+        persist=True,
+        rules_dir=active_alerts_dir / "generated_rules",
+    )
+
     agent_input = {
         "alert_decision": metadata.get("decision"),
         "layer1_label": metadata.get("label"),
@@ -456,6 +564,14 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
         "validator_confidence": val_conf,
         "malicious_indicators": validation.get("malicious_indicators") or [],
         "validator_reasoning": validation.get("reasoning") or "",
+        "enrichment": {
+            "src_reputation": (enrichment.get("src_intel") or {}).get("reputation"),
+            "src_org": (enrichment.get("src_intel") or {}).get("org"),
+            "src_abuse_score": (enrichment.get("src_intel") or {}).get("abuse_score"),
+            "src_benign_infra": (enrichment.get("src_intel") or {}).get("benign_infra"),
+            "prior_alerts": (enrichment.get("history") or {}).get("prior_alert_count", 0),
+            "honeypot_hits": (enrichment.get("history") or {}).get("honeypot_hits", 0),
+        },
         "layer2_classification": {
             "status": layer2.get("status"),
             "label": layer2.get("label"),
@@ -535,7 +651,71 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
         plan = _deterministic_fallback_plan(agent_input)
         used_fallback = True
 
+    alert_id = str(metadata.get("alert_id") or metadata.get("id") or "unknown")
+    eff_conf = max(val_conf, float(metadata.get("confidence") or 0.0))
+
     executed_actions = []
+    pending_approvals = []
+    policy_decisions = []
+
+    def _dispatch_with_policy(tool_name: str, args: dict) -> None:
+        if tool_name not in AVAILABLE_TOOLS:
+            return
+        policy = PolicyEngine.evaluate(
+            tool_name,
+            args,
+            confidence=eff_conf,
+            enrichment=enrichment,
+            prompt_injection_detected=prompt_injection_detected,
+        )
+        policy_decisions.append(policy)
+        decision = policy["decision"]
+
+        if decision == "auto_execute":
+            try:
+                res = execute_soar_tool(tool_name, args)
+                rec = queue_store.record_action(
+                    alert_id=alert_id,
+                    tool=tool_name,
+                    params=args,
+                    policy=policy,
+                    status="executed",
+                    rationale=str(args.get("reason") or plan.get("action_plan_summary") or ""),
+                    execution_result=res,
+                )
+                if isinstance(res, dict):
+                    res = dict(res)
+                    res["action_id"] = rec["action_id"]
+                    res["policy_tier"] = policy["tier"]
+                executed_actions.append(res)
+            except Exception as exc:
+                executed_actions.append({"tool": tool_name, "status": "error", "error": str(exc)})
+        elif decision == "require_hitl":
+            rec = queue_store.record_action(
+                alert_id=alert_id,
+                tool=tool_name,
+                params=args,
+                policy=policy,
+                status="pending_approval",
+                rationale=str(args.get("reason") or plan.get("action_plan_summary") or ""),
+            )
+            pending_approvals.append(rec)
+        else:
+            rec = queue_store.record_action(
+                alert_id=alert_id,
+                tool=tool_name,
+                params=args,
+                policy=policy,
+                status="denied",
+                rationale=policy["reason"],
+            )
+            executed_actions.append({
+                "tool": tool_name,
+                "status": "denied_by_policy",
+                "reason": policy["reason"],
+                "action_id": rec["action_id"],
+            })
+
     for call in plan.get("tool_calls", [])[:6]:
         if not isinstance(call, dict):
             continue
@@ -543,39 +723,23 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
         args = call.get("arguments")
         if not isinstance(args, dict):
             args = {}
+        _dispatch_with_policy(tool_name, args)
 
-        func = AVAILABLE_TOOLS.get(tool_name)
-        if func is None:
-            continue
-
-        try:
-            result = func(**args)
-            executed_actions.append(result)
-        except Exception as exc:
-            executed_actions.append({
-                "tool": tool_name,
-                "status": "error",
-                "error": str(exc),
-            })
-
-    # Hiçbir aksiyon çalışmadıysa en azından IP bloğu ve incident kaydı oluştur
-    if not executed_actions:
+    # Hiçbir aksiyon çalışmadıysa ve onay bekleyen de yoksa deterministik fallback uygula
+    if not executed_actions and not pending_approvals:
         fallback = _deterministic_fallback_plan(agent_input)
         for call in fallback["tool_calls"]:
-            func = AVAILABLE_TOOLS.get(call["tool_name"])
-            if func:
-                executed_actions.append(func(**call["arguments"]))
+            _dispatch_with_policy(call["tool_name"], call["arguments"])
 
     # Kanıta dayalı zorunlu güvenlik kontrolleri:
-    # 1) Layer 2 HTTP exploit (SQLi/XSS/Traversal/CmdInj) varsa WAF kuralı kesinlikle eklensin
-    executed_tools = {a.get("tool") for a in executed_actions if isinstance(a, dict)}
+    handled_tools = {a.get("tool") for a in executed_actions if isinstance(a, dict)} | {
+        p.get("tool") for p in pending_approvals if isinstance(p, dict)
+    }
     l2_status = str(layer2.get("status") or "").lower() if isinstance(layer2, dict) else ""
     l2_label = str(layer2.get("label") or "").lower() if isinstance(layer2, dict) else ""
-    tech_ids = [t.get("id") for t in techniques if isinstance(t, dict) and t.get("id")]
-    primary_tech = tech_ids[0] if tech_ids else "T1190"
 
     if (
-        "add_waf_rule" not in executed_tools
+        "add_waf_rule" not in handled_tools
         and l2_status == "classified"
         and l2_label in (
             "sql_injection", "xss", "path_traversal", "command_injection",
@@ -590,17 +754,17 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
             or http_ev.get("path")
             or l2_label
         )
-        executed_actions.append(
-            tool_add_waf_rule(
-                payload_pattern=str(pattern),
-                target_port=metadata.get("dst_port") or 80,
-                mitre_id="T1190",
-                reason=f"Auto-deployed WAF signature for confirmed {l2_label}",
-            )
+        _dispatch_with_policy(
+            "add_waf_rule",
+            {
+                "payload_pattern": str(pattern),
+                "target_port": metadata.get("dst_port") or 80,
+                "mitre_id": "T1190",
+                "reason": f"Auto-deployed WAF signature for confirmed {l2_label}",
+            },
         )
-        executed_tools.add("add_waf_rule")
+        handled_tools.add("add_waf_rule")
 
-    # 2) HTTP Parameter Enumeration / Brute Force / Port Scan varsa hız sınırı (rate_limit_source) kesinlikle eklensin
     has_enum_behavior = any(
         isinstance(b, dict)
         and b.get("behavior") in (
@@ -614,16 +778,17 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
         )
         for b in behavioral_findings
     )
-    if "rate_limit_source" not in executed_tools and has_enum_behavior and metadata.get("src_ip"):
-        executed_actions.append(
-            tool_rate_limit_source(
-                ip=str(metadata.get("src_ip")),
-                dst_port=metadata.get("dst_port") or 80,
-                max_pps=15,
-                reason="Auto-throttled source due to rapid HTTP parameter enumeration / scanning",
-            )
+    if "rate_limit_source" not in handled_tools and has_enum_behavior and metadata.get("src_ip"):
+        _dispatch_with_policy(
+            "rate_limit_source",
+            {
+                "ip": str(metadata.get("src_ip")),
+                "dst_port": metadata.get("dst_port") or 80,
+                "max_pps": 15,
+                "reason": "Auto-throttled source due to rapid HTTP parameter enumeration / scanning",
+            },
         )
-        executed_tools.add("rate_limit_source")
+        handled_tools.add("rate_limit_source")
 
     elapsed = time.perf_counter() - started
 
@@ -638,6 +803,11 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
         "mitigation_name": str(plan.get("mitigation_name") or "Network Intrusion Prevention"),
         "action_plan_summary": str(plan.get("action_plan_summary") or ""),
         "executed_actions": executed_actions,
+        "pending_approvals": pending_approvals,
+        "policy_decisions": policy_decisions,
+        "enrichment": enrichment,
+        "generated_rules": generated_rules,
+        "prompt_injection_detected": prompt_injection_detected,
         "timing": {"seconds": round(elapsed, 2)},
         "executed_at": time.time(),
     }
@@ -646,6 +816,7 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
         ACTIONS_LEDGER_FILE,
         {
             "timestamp": time.time(),
+            "alert_id": alert_id,
             "src_ip": metadata.get("src_ip"),
             "dst_ip": metadata.get("dst_ip"),
             "dst_port": metadata.get("dst_port"),
@@ -654,6 +825,7 @@ def run_action_agent(metadata: dict, force: bool = False) -> dict:
             "mitigation_id": action_report["mitre_mitigation_id"],
             "summary": action_report["action_plan_summary"],
             "actions_count": len(executed_actions),
+            "pending_count": len(pending_approvals),
             "tools": [a.get("tool") for a in executed_actions],
         },
     )

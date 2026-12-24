@@ -65,6 +65,7 @@ def _is_local_origin(origin: str) -> bool:
     return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in _LOCAL_ORIGIN_HOSTS
 _MANAGEMENT_PREFIXES = (
     "/api/alerts",
+    "/api/actions",
     "/api/stats",
     "/api/matrix",
     "/api/mappings",
@@ -321,6 +322,41 @@ def action_respond(alert_id, force=False):
     return 200, {"alert": enrich(find_record(alert_id)), "raw": trim_raw(metadata)}
 
 
+def _action_queue():
+    from soar_policy import ActionQueueStore
+
+    return ActionQueueStore(alerts_dir=store.alerts_dir)
+
+
+def action_list_soar(status=None, limit=50):
+    q = _action_queue()
+    actions = q.list_actions(status=status, limit=limit)
+    pending_count = len(q.list_actions(status="pending_approval", limit=500))
+    return 200, {"actions": actions, "pending_count": pending_count}
+
+
+def action_soar_transition(action_id, op):
+    if not action_id or not action_id.startswith("ACT-") or len(action_id) > 64:
+        return 400, {"error": "invalid_action_id"}
+    from action_agent import execute_soar_tool, rollback_soar_action
+
+    q = _action_queue()
+    try:
+        if op == "approve":
+            rec = q.approve_action(action_id, execute_soar_tool, actor="dashboard_analyst")
+        elif op == "reject":
+            rec = q.reject_action(action_id, actor="dashboard_analyst")
+        elif op == "rollback":
+            rec = q.rollback_action(action_id, rollback_soar_action, actor="dashboard_analyst")
+        else:
+            return 404, {"error": "unknown_action_op"}
+    except KeyError as exc:
+        return 404, {"error": str(exc)}
+    except ValueError as exc:
+        return 409, {"error": str(exc)}
+    return 200, {"ok": True, "action": rec}
+
+
 def action_clear_alerts():
     alerts_path = Path(store.alerts_dir)
     removed = 0
@@ -463,6 +499,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(payload, status)
             return
 
+        if path.startswith("/api/actions/"):
+            rest_act = path[len("/api/actions/"):]
+            if "/" not in rest_act:
+                self._send_json({"error": "not found"}, 404)
+                return
+            act_id, act_op = rest_act.rsplit("/", 1)
+            status, payload = action_soar_transition(unquote(act_id), act_op)
+            self._send_json(payload, status)
+            return
+
         if path in ("/login", "/api/login", "/auth", "/admin/login"):
             self._send_json({"error": "invalid_credentials", "message": "Authentication failed"}, 401)
             return
@@ -557,6 +603,15 @@ class Handler(BaseHTTPRequestHandler):
                     "alert_count": len(store.alerts(limit=0)),
                 }
             )
+
+        elif path == "/api/actions":
+            st = query.get("status", [None])[0]
+            try:
+                lim = min(int(query.get("limit", ["50"])[0]), 200)
+            except ValueError:
+                lim = 50
+            code, payload = action_list_soar(status=st, limit=lim)
+            self._send_json(payload, code)
 
         elif path == "/api/alerts":
             try:
