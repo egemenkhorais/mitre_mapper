@@ -276,7 +276,14 @@ class RedisCorrelator:
 
         # 2) HTTP Flood vs Non-HTTP Connection Burst / C2 Beacon
         top_port = int(top_target_pair[1])
-        if max_flows_single >= 35 and top_port in _HTTP_PORTS:
+        is_target_match = (resp_h, resp_p) == top_target_pair
+        is_outbound_cdn_443 = (
+            _is_private_ip(orig_h)
+            and not _is_private_ip(str(top_target_pair[0]))
+            and top_port == 443
+        )
+        http_flood_threshold = 120 if is_outbound_cdn_443 else 35
+        if is_target_match and max_flows_single >= http_flood_threshold and top_port in _HTTP_PORTS:
             behavioral_findings.append(
                 {
                     "behavior": "http_request_flood",
@@ -290,7 +297,7 @@ class RedisCorrelator:
                     },
                 }
             )
-        elif max_flows_single >= 15 and top_port not in _HTTP_PORTS and top_port not in _NON_BURST_ROUTINE_PORTS:
+        elif is_target_match and max_flows_single >= 15 and top_port not in _HTTP_PORTS and top_port not in _NON_BURST_ROUTINE_PORTS:
             mitre_id = "T1499" if failed_ratio >= 0.4 else "T1071"
             behavioral_findings.append(
                 {

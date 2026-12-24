@@ -187,10 +187,22 @@ class SslTlsWorker:
                 "evidence": {"server_name": sni, "validation_status": val_status, "dst_port": resp_p},
             })
 
-        # 5) High-confidence ML C2 / Suspicious SNI (skip benign local empty SNI on 443)
+        # 5) High-confidence ML C2 / Suspicious SNI (require concrete anomaly on standard 443 TLS)
         elif pred_label != "Benign" and pred_conf >= self.confidence_threshold:
-            if pred_label == "Malicious_TLS_C2" and feats["is_old_tls"] == 0.0 and resp_p == 443 and sni:
-                # Require nonstandard port, bad JA3, old TLS, or empty/IP SNI for ML-only 443 alert
+            if (
+                pred_label in ("Malicious_TLS_C2", "Suspicious_SNI_DoH")
+                and resp_p == 443
+                and sni
+                and feats["is_old_tls"] == 0.0
+                and feats["is_self_signed"] == 0.0
+                and feats["is_cert_error"] == 0.0
+                and feats["is_doh_resolver"] == 0.0
+                and feats["is_mining_sni"] == 0.0
+                and feats["sni_is_ip_or_empty"] == 0.0
+                and feats["sni_entropy"] < 4.1
+                and feats["sni_digit_ratio"] < 0.25
+            ):
+                # Normal human-readable domain on modern TLS:443 (e.g., JVM/IDE clients without ALPN)
                 return None
             soc_label = "C2_Beaconing"
             mitre_id = "T1573.002" if pred_label == "Malicious_TLS_C2" else "T1071.001"
@@ -224,6 +236,7 @@ class SslTlsWorker:
         merged_rec.update(ssl_rec)
         merged_rec.setdefault("orig_pkts", 4)
         merged_rec.setdefault("resp_pkts", 4)
+        merged_rec.setdefault("duration", 1.0)
 
         alert_id, _, _ = self.correlator.build_and_persist_alert(
             decision="ALERT",

@@ -86,6 +86,34 @@ def test_ssl_tls_worker_real_benign_and_attacks(tmp_path: Path):
         benign_alerts = [worker.process_one(row) for row in benign_rows]
         assert all(aid is None for aid in benign_alerts), f"Unexpected benign SSL alerts: {benign_alerts}"
 
+    # Modern TLSv13 to benign IDE/CDN hosts without ALPN must NOT false-alarm as C2_Beaconing
+    for sni_host in ("plugins.jetbrains.com", "frameworks.jetbrains.com"):
+        assert worker.process_one({
+            "ts": 1796000090.0,
+            "uid": f"Cjb_{sni_host[:6]}",
+            "id.orig_h": "192.168.0.18",
+            "id.resp_h": "108.157.60.76",
+            "id.resp_p": 443,
+            "version": "TLSv13",
+            "server_name": sni_host,
+            "ja3": "a391c8ec005d3a6a8aafc394edf6c1c2",
+            "validation_status": "ok",
+        }) is None
+
+    # Outbound CDN HTTPS burst (50 flows to :443) must NOT trigger http_request_flood,
+    # nor leak flood findings onto unrelated destination IPs.
+    for i in range(52):
+        _, _, beh = correlator.update_conn_window({
+            "ts": 1796000200.0 + i * 0.2,
+            "uid": f"Ccdn{i}",
+            "id.orig_h": "192.168.0.18",
+            "id.resp_h": "108.157.60.76",
+            "id.resp_p": 443,
+            "proto": "tcp",
+            "conn_state": "SF",
+        })
+        assert not any(b.get("behavior") == "http_request_flood" for b in beh)
+
     malicious_ja3 = next(iter(KNOWN_MALICIOUS_JA3))
     ja3_aid = worker.process_one({
         "ts": 1796000100.0,
