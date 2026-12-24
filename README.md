@@ -1,94 +1,172 @@
-# 🛡️ MITRE Mapper — AI-Powered Live SOC & Network-Observable MITRE ATT&CK Pipeline
+# MITRE Mapper — Multi-Layer NDR, MITRE ATT&CK Mapper & Policy-Gated SOAR/MCP
 
-**MITRE Mapper**, gerçek zamanlı ağ trafiğini (NetFlow / PCAP) çok katmanlı makine öğrenmesi modelleri, davranışsal korelasyon motoru ve yerel büyük dil modeli (**Ollama / Qwen Threat Validator**) ile analiz ederek doğrulanmış siber tehditleri **ağdan gözlemlenebilir (Network-Observable) MITRE ATT&CK** teknikleriyle eşleştiren uçtan uca bir Güvenlik Operasyon Merkezi (SOC) hattıdır.
+**MITRE Mapper**, ağ trafiğini (`Zeek` canlı akışları veya yüklenen `.pcap`/`.pcapng` kayıtları) çok katmanlı makine öğrenmesi modelleri, Redis tabanlı davranışsal korelasyon motoru, isteğe bağlı LLM doğrulama katmanı (**Ollama** veya **Azure OpenAI / OpenAI-uyumlu API**) ve **ağdan gözlemlenebilir (Network-Observable) MITRE ATT&CK** eşleştiricisi ile analiz eden; ayrıca **3 katmanlı Blast-Radius PolicyEngine (HITL + Rollback)** ve **stdio MCP Sunucusu** içeren açık kaynaklı bir NDR & SOAR platformudur.
 
-## 🚀 Mimari Genel Bakış
+### Canlı Bağlantılar & Hugging Face Portföyü
+* **Model Hub (SHA256 doğrulamalı ağırlıklar):** [khoraiss/mitre-mapper-models](https://huggingface.co/khoraiss/mitre-mapper-models)
+* **Değerlendirme Veri Seti (HTTP Web Exploit Payloads):** [khoraiss/web-exploit-payloads-eval](https://huggingface.co/datasets/khoraiss/web-exploit-payloads-eval)
+* **Canlı Vitrin (Hugging Face Space):** [khoraiss/mitre-mapper-showcase](https://huggingface.co/spaces/khoraiss/mitre-mapper-showcase)
 
-Geleneksel makine öğrenmesi tabanlı saldırı tespit sistemlerinin (IDS) kurumsal ağlardaki standart protokolleri (OSPF, SSDP, mDNS, Multicast, standart bulut servisleri) yanlış pozitif (*false positive*) olarak etiketlemesini ve yalnızca ağ üstverisiyle kanıtlanamayacak host tabanlı MITRE tekniklerine (ör. *Process Injection*, *OS Credential Dumping*) hatalı eşleme yapmasını önlemek amacıyla 6 aşamalı deterministik ve yapay zekâ destekli bir doğrulama mimarisi kurgulanmıştır:
+---
 
-`Canlı Ağ Akışı (PyShark / PCAP)` ➔ `Layer 1: XGBoost Akış Sınıflandırıcı` ➔ `Layer 2: HTTP Payload Derin Paket Analizi` ➔ `Davranışsal Analiz & Korelasyon Motoru` ➔ `Qwen Threat Validator (Yerel LLM)` ➔ `Network-Observable MITRE ATT&CK Mapper` ➔ `Canlı SOC API & Web Dashboard`
+## İki Çalışma Modu
 
-| Katman | Bileşen / Modül | Görev ve Teknik Detaylar |
+| Mod | Giriş Noktası | Kullanım Senaryosu |
 | :--- | :--- | :--- |
-| **Veri Yakalama & PCAP** | `live_soc.py` | `PyShark` / `tshark` ile canlı arayüz (`en0`, hotspot vb.) dinleme, çift yönlü (`canonical_flow_key`) paket birleştirme ve `Scapy` (`wrpcap`) ile olay bazlı `.pcap` dışa aktarma |
-| **Layer 1 (Akış ML)** | `xgb_nfv2_model.joblib` | NetFlow istatistikleri üzerinden çok sınıflı saldırı tespiti (Reconnaissance, DoS, Fuzzers, Brute Force vb.) ve olasılık eşikleme (`ALERT_THRESHOLD = 0.80`, `REVIEW_THRESHOLD = 0.50`) |
-| **Layer 2 (Payload ML)** | `extract_http_request_from_pcap` | Yakalanan PCAP kayıtlarından HTTP katmanı yüklerini ayrıştırarak SQL Injection, XSS ve web tabanlı istismar girişimlerini yakalama |
-| **Davranış & Korelasyon** | `behaviour_engine` | Tekil akış olasılığı düşük (`< 0.50`) olsa bile kaynak IP aktivite penceresindeki anomalileri ve korelasyon bulgularını (`BEHAVIOR_ALERT`) tespit etme |
-| **Threat Validator (LLM)** | `threat_validator.py` | Yerel **Ollama / Qwen** modeli (`temperature=0`, `format=json`) ile deterministik ağ gerçeklerini (Multicast/Private/Link-Local IP, trafik yönü, bilinen hedef port servisi) birleştirerek `Benign`, `Likely Benign`, `Suspicious` veya `Malicious` kararı üretme |
-| **MITRE ATT&CK Filtresi** | `network_mitre.py` & `mitre_runner.py` | `cache/attack_enterprise.json` üzerinden yalnızca veri kaynağı **Network Traffic** olan teknikleri **Tier 1 (`flow_visible`)** ve **Tier 2 (`content_visible`)** olarak süzme; host-only teknikleri havuz dışına çıkarma |
-| **Canlı SOC Arayüzü** | `soc_api.py` & `dashboard.html` | Server-Sent Events (SSE) ile gerçek zamanlı uyarı akışı, interaktif ATT&CK matrisi, tek tıkla LLM doğrulama/eşleme ve resmi **ATT&CK Navigator (`layer.json`)** dışa aktarma |
+| **1. Lokal Canlı NDR + SOAR + Honeypot** | `workers/run_all.py` + `dashboard/soc_api.py` (`:8765`) | Canlı ağ arayüzünü (`en0` / `lo0`) Zeek + Redis Streams üzerinden dinleme, Canary Honeypot ile iç ağ/tarama yakalama, yerel **Ollama** (`qwen35-uncensored:latest`) doğrulaması, SOAR HITL/Rollback ve MCP istemci entegrasyonu. |
+| **2. Düşük Maliyetli Bulut PCAP Web Demo** | `app/main.py` (`:8000`) + `Dockerfile` | Azure Container Apps (Consumption, `minReplicas: 0`, `maxReplicas: 1`, `1 vCPU / 2 GiB RAM`) üzerinde aylık ~0–1 USD hedefiyle `.pcap`/`.pcapng` yükleme, statik hazır demo önbelleği (`demo_cache/`), Cloudflare Turnstile, IP/global hız sınırlama ve butonla tetiklenen (**on-demand**) mini bulut LLM analizi. |
 
-## 📂 Proje Dosya Yapısı
+---
 
-* **`live_soc.py`**: Canlı paket yakalama döngüsü (`process_batch`), çift yönlü akış anahtarlama (`canonical_flow_key`, `reverse_flow_key`), karar eşikleri (`decide`), MITRE kanıt kapısı (`should_run_mitre`), kaynak/hedef/protokol bazlı önbellek imzası (`build_mitre_signature`) ve atomik uyarı dosyası oluşturma (`create_alert_paths`).
-* **`threat_validator.py`**: Uyarıları MITRE eşlemesine göndermeden önce yerel Ollama/Qwen modeliyle doğrulayan, yanlış pozitifleri (OSPF, mDNS, SSDP, yerel servisler) eleyen ve teknik gerekçe (`reasoning`) üreten doğrulama ajanı.
-* **`network_mitre.py`**: Kurumsal MITRE ATT&CK veri tabanını (`cache/attack_enterprise.json`) tarayarak yalnızca ağ trafiğinden kanıtlanabilir teknikleri dinamik olarak filtreleyen ve sınıflandıran modül:
-  * **Tier 1 (`flow_visible`)**: Doğrudan akış üstverisinden tespit edilebilen teknikler (`T1046` Network Service Discovery, `T1018` Remote System Discovery, `T1110` Brute Force, `T1071` Application Layer Protocol, `T1041` Exfiltration Over C2 Channel, `T1498.001` / `T1499.001` DoS, `T1592` / `T1590` Reconnaissance).
-  * **Tier 2 (`content_visible`)**: Paket yükü (payload) incelemesi gerektiren teknikler.
-* **`mitre_runner.py`**: Yalnızca `Malicious` veya yüksek güvenli (`>= %80`) `Suspicious` kararlarında (veya SOC arayüzünden manuel tetiklendiğinde) `mitre_agent` üzerinden MITRE ATT&CK eşlemesini çalıştıran yürütücü modül.
-* **`soc_api.py` & `dashboard.html`**: Canlı SOC izleme sunucusu ve web tabanlı kontrol paneli.
+## Mimari ve Tespit Katmanları
 
-## ⚙️ Kurulum ve Gereksinimler
+```text
+[Canlı Mod: Zeek conn/http/dns/ssl/ssh/smb/kerberos/rdp + Canary Honeypot]
+  └─> Redis Streams (core/event_bus.py + core/redis_correlator.py)
+        ├─> workers/conn_ml_worker.py      (XGBoost Zeek Flow v2)
+        ├─> workers/http_payload_worker.py (TF-IDF + LinearSVC Web Payload v2)
+        ├─> workers/dns_worker.py          (DGA / DNS Tunneling / Fast-Flux / Amp v2)
+        ├─> workers/ssl_worker.py          (TLS/JA3/JA4/Self-Signed/SNI v2)
+        ├─> workers/protocol_worker.py     (SSH / SMB / Kerberos / RDP / ARP)
+        └─> workers/llm_validator_worker.py (Ollama / OpenAI-uyumlu Validator + Prompt-Injection Guard)
+              ├─> core/network_mitre.py & core/mitre_runner.py (Network-Observable ATT&CK)
+              ├─> core/action_agent.py + core/soar_policy.py   (Tier-0/1/2 HITL + Rollback)
+              ├─> core/soar_rules.py                           (Suricata / Sigma / ModSecurity WAF)
+              ├─> dashboard/soc_api.py & dashboard.html        (Canlı SOC Paneli + SSE)
+              └─> mcp_server/soc_mcp.py                        (JSON-RPC 2.0 stdio MCP Server)
+```
 
-### 1. Ön Koşullar
-* **Python 3.10+** (Python 3.12+ / PyShark 0.6 asenkron olay döngüsü uyumlu)
-* **Wireshark / tshark**: Canlı paket yakalama için sistemde `tshark` kurulu olmalıdır.
-* **Ollama**: Yerel LLM doğrulaması ve MITRE eşlemesi için Ollama servisi çalışır durumda olmalı ve ilgili **Qwen** modeli indirilmiş olmalıdır.
+### Model Performans Özeti (Doğrulanmış Değerlendirme Sonuçları)
 
-### 2. Depoyu Klonlayın ve Bağımlılıkları Yükleyin
+Ağırlıklar Git reposunda tutulmaz (`.gitignore` içinde `*.joblib`); `services/fetch_hf_models.py` sabitlenmiş commit SHA üzerinden (`khoraiss/mitre-mapper-models`) indirir ve her dosyanın **SHA256** özetini doğrular.
+
+| Model Dosyası | Görev / Katman | Doğruluk / Metrik | Not |
+| :--- | :--- | :--- | :--- |
+| `xgb_zeek_v2.joblib` | Zeek `conn.log` akış sınıflandırma (L3/L4) | **%99.45** accuracy | Gerçek `en0` benign trafiği ile yeniden eğitildi (**%1.55** lokal benign FPR) |
+| `ssl_zeek_detector_v2.joblib` | TLS/SSL anomali (`ssl.log`, JA3/SNI/sertifika) | **%99.33** accuracy | Gerçek `en0` TLS oturumlarında **%0.22** lokal benign FPR (1/456) |
+| `dns_zeek_detector_v2.joblib` | DGA Botnet & DNS Tunneling/Exfiltration | **%99.67** accuracy | Tranco Top 1M + CIC-Bell-DNS-EXF2021 + DGA veri setleri |
+| `http_zeek_tfidf_v2.joblib` | L7 HTTP payload (SQLi, XSS, Path Traversal, RCE, XXE, SSRF, JNDI) | **%97.97** accuracy | CSIC 2010 + OWASP CRS + ek L7 sınıfları |
+| `xgb_nfv2_model.joblib` | PCAP / NetFlow v2 çok sınıflı akış sınıflandırma | **%94.22** accuracy | PCAP Web Demo (`services/pcap_analyzer.py`) ana akış modeli |
+
+---
+
+## Otonom SOAR Ajanı & MCP Sunucusu (`mcp_server/soc_mcp.py`)
+
+`core/action_agent.py` yalnızca körlemesine IP engelleyen bir betik değildir; her aksiyonu deterministik **3 katmanlı Blast-Radius PolicyEngine (`core/soar_policy.py`)** üzerinden geçirir:
+
+* **Tier 0 (Salt Okunur Zenginleştirme — Otomatik):** `core/soar_enrichment.py` (çevrimdışı Tor/tarayıcı listeleri, bilinen CDN/bulut altyapı ipuçları, geçmiş alarm korelasyonu, güvenli `lsof` kontrolü) ve `core/soar_rules.py` (hex-escape korumalı **Suricata `.rules`**, **Sigma YAML**, **ModSecurity WAF** ve `pfctl`/`nftables` önizlemesi).
+* **Tier 1 (Geri Alınabilir Sınırlı Müdahale — Politika Onaylı Otomatik):** Harici saldırgan IP'lerde yüksek güvenli doğrulama sonrası geçici `rate_limit_source`, `add_waf_rule`, `create_incident_case` veya `block_ip` (her aksiyon `alerts/actions_ledger.json` kayıt defterine yazılır ve tek tıkla geri alınabilir).
+* **Tier 2 (Yüksek Etki / HITL Zorunlu):** `isolate_endpoint`, yerel/RFC1918/özel IP hedefleri veya `core/prompt_safety.py` tarafından **prompt injection** tespit edilen tüm olaylar otomatik yürütülmez; `pending_approval` kuyruğuna düşer ve analist onayına (`approve` / `reject`) kilitlenir.
+
+### Zero-Dependency JSON-RPC 2.0 `stdio` MCP Sunucusu
+
+`mcp_server/soc_mcp.py`, harici bağımlılık gerektirmeden standart MCP (`2024-11-05`) protokolü üzerinden **8 araç** ve **2 kaynak** (`soc://alerts/recent`, `soc://actions/pending`) sunar:
+
+| MCP Aracı | Seviye | Açıklama |
+| :--- | :--- | :--- |
+| `list_recent_alerts` | Tier 0 | Son SOC alarmlarını karar, etiket, IP ve MITRE özetiyle listeler |
+| `inspect_alert` | Tier 0 | Tekil alarmın kanıtlarını ve Tier-0 Threat Intel zenginleştirmesini döndürür |
+| `lookup_ip_intel` | Tier 0 | Bir IP için Tor/tarayıcı/CDN sınıflandırması ve tehdit istihbaratı sorgular |
+| `generate_detection_rules` | Tier 0 | Alarm için deterministik Suricata, Sigma YAML, ModSecurity WAF ve firewall kural paketi üretir |
+| `propose_containment_action` | Tier 1/2 | PolicyEngine değerlendirmesinden geçirerek aksiyon yürütür veya HITL kuyruğuna ekler |
+| `list_soar_actions` | Tier 0 | Onay bekleyen, yürütülen, reddedilen ve geri alınan SOAR aksiyonlarını listeler |
+| `review_pending_action` | Tier 2 | Bekleyen HITL aksiyonunu (`approve` / `reject`) analist notuyla sonuçlandırır |
+| `rollback_action` | Rollback | Daha önce yürütülmüş bir SOAR aksiyonunu güvenli şekilde geri alır |
+
+#### Claude Desktop / Cursor / MCP İstemcisi Yapılandırması
+
+```json
+{
+  "mcpServers": {
+    "mitre-mapper-soc": {
+      "command": "/ABSOLUTE/PATH/TO/mitre_mapper/.venv/bin/python3",
+      "args": ["-m", "mcp_server.soc_mcp"],
+      "cwd": "/ABSOLUTE/PATH/TO/mitre_mapper"
+    }
+  }
+}
+```
+
+---
+
+## Kurulum ve Hızlı Başlangıç
+
+### 1. Ortamı Hazırlayın ve Modelleri İndirin (SHA256 Doğrulamalı)
 
 ```bash
 git clone https://github.com/egemenkhorais/mitre_mapper.git
 cd mitre_mapper
-python3 -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
+
+# Hugging Face Model Hub'dan tüm doğrulanmış .joblib ağırlıklarını indir
+python3 -m services.fetch_hf_models --all
 ```
 
-### 3. Yerel LLM (Ollama) Servisini Hazırlayın
+### 2. Mod A — Lokal Canlı NDR + SOAR + Dashboard (`:8765`)
+
+Ön koşullar: `zeek`, `redis` (`brew install zeek redis`) ve yerel doğrulama için `ollama`.
 
 ```bash
-ollama serve
-ollama pull qwen2.5
+brew services start redis
+ollama pull qwen35-uncensored:latest
+sudo .venv/bin/python3 -m workers.run_all --interface en0 lo0
 ```
 
-## 💻 Kullanım
+* Canlı SOC Paneli otomatik açılır: `http://127.0.0.1:8765/`
+* Uçtan uca saldırı simülasyonu (HTTP/DNS/Port Scan/Exfil):
+  ```bash
+  .venv/bin/python3 scripts/attack_test.py
+  ```
 
-### Canlı Ağ Trafiği Analiz Hattını Başlatma
-Ağ arayüzünü dinleyerek gerçek zamanlı akış yakalama, Layer 1/Layer 2 sınıflandırma ve Threat Validator hattını çalıştırmak için:
+### 3. Mod B — PCAP Web Demo Sunucusu (`:8000`) & Docker Testi
+
+Lokal FastAPI PCAP demo sunucusu (`tshark` kurulu olmalıdır):
 
 ```bash
-sudo python3 live_soc.py
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-### Canlı SOC Backend API ve Web Dashboard'u Başlatma
-Web tabanlı SOC arayüzünü ve REST/SSE uç noktalarını ayağa kaldırmak için:
+Üretim konteynerini Azure Container Apps kaynak sınırlarıyla (`2 GiB RAM / 1 vCPU`) yerelde test etme:
 
 ```bash
-python3 soc_api.py
+docker build -t mitre-mapper:test .
+docker run --rm -p 8000:8000 --memory="2g" --cpus="1.0" --env-file .env mitre-mapper:test
+curl -fsS http://127.0.0.1:8000/healthz
 ```
 
-Tarayıcınızdan ilgili yerel sunucu adresine giderek **Canlı SOC Dashboard (`dashboard.html`)** üzerinden gerçek zamanlı uyarıları, ağ gerçeklerini, Qwen Threat Validator gerekçelerini ve MITRE ATT&CK matrisini inceleyebilirsiniz.
+### 4. Azure Container Apps Dağıtımı (Scale-to-Zero, ~0–1 USD/ay)
 
-## 🔌 SOC Backend API Uç Noktaları (`soc_api.py`)
+* GitHub Actions iş akışı [`.github/workflows/deploy-azure.yml`](.github/workflows/deploy-azure.yml) üzerinden testleri çalıştırır, Hugging Face'ten SHA256 doğrulamalı modelleri imaja gömerek `ghcr.io` üzerine derler ve `AZURE_DEPLOY_ENABLED=true` tanımlıysa Azure Container Apps revizyonunu günceller.
+* Tek seferlik kurulum komutları ve güvenlik kontrol listesi için: [`docs/azure-setup-commands.md`](docs/azure-setup-commands.md)
 
-| Metot | Uç Nokta | Açıklama |
-| :--- | :--- | :--- |
-| `GET` | `/api/stream` | Server-Sent Events (SSE) üzerinden gerçek zamanlı uyarı ve olay akışı sağlar |
-| `GET` | `/api/stats` | Toplam akış, tehdit dağılımı, doğrulama durumları ve SOC özet istatistiklerini döndürür |
-| `GET` | `/api/matrix` | Tespit edilen saldırıların taktik ve teknik bazlı MITRE ATT&CK matris kırılımını döndürür |
-| `GET` | `/api/navigator` | Resmi **MITRE ATT&CK Navigator** aracıyla doğrudan uyumlu `layer.json` çıktısı üretir |
-| `POST` | `/api/alerts/<id>/validate` | Seçilen uyarı için arayüzden tek tıkla Qwen Threat Validator doğrulamasını tetikler |
-| `POST` | `/api/alerts/<id>/mitre` | Seçilen uyarı için ağdan gözlemlenebilir MITRE ATT&CK eşlemesini tetikler |
+### 5. Test Paketi
 
-## 🧠 Temel Mühendislik İyileştirmeleri
+```bash
+.venv/bin/python3 -m pytest tests -q
+```
 
-* **Çift Yönlü Akış Birleştirme & Eksiksiz PCAP Kaydı**: İleri ve geri yönlü ağ akışları (`A:port -> B:port` ve `B:port -> A:port`) `canonical_flow_key()` ile tek konuşmaya indirgenir; ham paket baytları korunarak Layer 2 HTTP ayrıştırıcısına ve `.pcap` kanıt dosyalarına eksiksiz aktarılır.
-* **Çok Kademeli Kanıt Kapısı (`should_run_mitre`)**: Düşük güvenli tahmin gürültüsünü (`< 0.50` `LOW_CONFIDENCE`) filtreler; LLM çağrısını yalnızca güçlü davranışsal bulgu, Layer 2 web saldırı tespiti veya yüksek Layer 1 güven skoru (`>= 0.80`) varlığında tetikler.
-* **Çakışma Korumalı Cooldown & Önbellek İmzası**: `build_mitre_signature()` fonksiyonu kaynak IP'nin yanı sıra `dst_port`, `protocol` ve olasılık kovalamasını (`_bucket`) hesaba katarak aynı kaynaktan gelen farklı saldırı tiplerinin (ör. Fuzzers vs. DoS/Reconnaissance) birbirini ezmesini engeller.
+---
 
-## 👤 Geliştirici
+## Proje Dizin Yapısı
+
+* **`app/`** — PCAP Web Demo FastAPI uygulaması (`main.py`, `schemas.py`)
+* **`services/`** — `pcap_analyzer.py`, `security_guards.py` (magic-byte, 20 MB stream limiti, IP/global rate limit, Turnstile), `llm_client.py` (Ollama + Azure OpenAI uyumlu), `fetch_hf_models.py`
+* **`workers/`** — Zeek canlı yakalama ve Redis Streams worker filosu (`run_all.py`, `zeek_shipper.py`, `conn_ml_worker.py`, `http_payload_worker.py`, `dns_worker.py`, `ssl_worker.py`, `protocol_worker.py`, `honeypot_worker.py`, `llm_validator_worker.py`, `opensearch_sink.py`)
+* **`core/`** — Davranışsal korelasyon (`redis_correlator.py`), LLM Threat Validator (`threat_validator.py`), Prompt Injection koruması (`prompt_safety.py`), Network-Observable MITRE (`network_mitre.py`, `mitre_runner.py`), Otonom SOAR (`action_agent.py`, `soar_policy.py`, `soar_enrichment.py`, `soar_rules.py`)
+* **`mcp_server/`** — JSON-RPC 2.0 stdio MCP sunucusu (`soc_mcp.py`)
+* **`dashboard/`** — Canlı SOC API (`soc_api.py`, `soc_store.py`), SOC Paneli (`dashboard.html`) ve PCAP Web Demo arayüzü (`pcap_demo.html`)
+* **`demo_cache/`** — Sıfır CPU / sıfır LLM token harcayan hazır saldırı senaryosu JSON çıktıları
+* **`docs/`** — Azure Container Apps kurulum referansı (`azure-setup-commands.md`)
+* **`tests/`** — Güvenlik, tespit kalitesi, SOAR/MCP, honeypot ve PCAP prod regresyon testleri
+
+---
+
+## Geliştirici
 
 **Egemen Koray Keleş**
 * GitHub: [@egemenkhorais](https://github.com/egemenkhorais)
+* Hugging Face: [khoraiss](https://huggingface.co/khoraiss)
 * LinkedIn: [Egemen Koray Keleş](https://www.linkedin.com/in/egemenkeles05)
